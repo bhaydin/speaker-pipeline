@@ -8,9 +8,12 @@ this project has no Storage dependency.
 
 Use the existing production API origin and an operator account with the
 `Pipeline.Maintenance` role. Run `az login` for that account first. Remote
-commands require HTTPS and an explicit API scope; tokens are acquired with
-`AzureCliCredential`, never passed on the command line or logged. Redirects
-are disabled. Ordinary import calls also require `Pipeline.Access`.
+commands require HTTPS and an explicit API scope. The CLI uses `AzureCliCredential`
+with the subscription selected in `az login` or `az account set`. To select the
+hosting subscription for a single invocation, pass `--subscription <hosting-subscription-guid>`
+alongside `--scope`, including for `export`. Tokens stay out of command lines and
+logs. Redirects are disabled.
+Ordinary import calls also require `Pipeline.Access`.
 
 Set these local PowerShell variables to the actual API, scope, and a private
 directory **outside all Git working trees**. The CLI never overwrites output

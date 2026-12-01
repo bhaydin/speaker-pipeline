@@ -20,6 +20,27 @@ public sealed class MigrationTests : IDisposable
         => Assert.Throws<ArgumentException>(() => CliOptions.Parse([command, "--api", api, key, value]));
 
     [Fact]
+    public void Remote_export_and_import_use_the_default_or_requested_Azure_CLI_subscription()
+    {
+        const string subscription = "b3f6aec3-884a-400a-823e-51379105ab3b";
+        foreach (var command in new[] { "export", "import" })
+        {
+            string[] args = [command, "--api", "https://pipeline.example.org/", "--scope", "api://test/.default",
+                command == "export" ? "--output" : "--source", "private"];
+            var defaults = CliOptions.Parse(args);
+            Assert.Null(defaults.Subscription);
+            using var defaultHandler = MigrationCli.CreateHandler(defaults);
+            Assert.IsType<OperatorTokenHandler>(defaultHandler);
+
+            var selected = CliOptions.Parse([.. args, "--subscription", subscription]);
+            Assert.Equal(subscription, selected.Subscription);
+            using var selectedHandler = MigrationCli.CreateHandler(selected);
+            Assert.IsType<OperatorTokenHandler>(selectedHandler);
+            Assert.Throws<ArgumentException>(() => CliOptions.Parse([.. args, "--subscription", "invalid"]));
+        }
+    }
+
+    [Fact]
     public void Samples_and_imports_require_explicit_source_and_preview_by_default()
     {
         Assert.Throws<ArgumentException>(() => CliOptions.Parse(["samples", "--api", Local.AbsoluteUri]));

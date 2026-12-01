@@ -8,7 +8,7 @@ Deliver a private Speaker Pipeline plugin for ordinary ChatGPT conversations and
 
 The private Site plugin is deployed in Personal Pro and connects to the Azure pipeline using the Microsoft dashboard owner's identity. The owner tested typed requests in Conference Planning. A live plugin lookup and an edition decline were verified against the API, including the saved reason and a single history entry. [Connection and release runbook](chatgpt-planning.md)
 
-Remaining acceptance work includes the historical inventory import, a dictated request, a spoken lookup and update in Voice Live, and the Conference Planning project instructions.
+The historical inventory has been imported. The frozen production comparison verified every reviewed edition, all nine data tables and zero further changes on a repeat preview. The owner can now use the reconciled inventory in ChatGPT. Remaining checks include a dictated request, a spoken lookup and update in Voice Live, and saving the project instructions in Conference Planning.
 
 ### First-release workflows
 
