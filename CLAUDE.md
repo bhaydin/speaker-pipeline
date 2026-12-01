@@ -16,9 +16,9 @@ Local development uses isolated loopback Azurite. Read
 Discovery, scoring, tracker maintenance, Telegram, notifications, and the data API
 are implemented. Azure Functions hosts the agent workload; Azure AI Foundry
 provides model inference. The Microsoft Agent Framework ecosystem and
-`Microsoft.Extensions.AI.IChatClient` provide the .NET model abstractions. This is
-not a deployment to Foundry Agent Service. MCP is implemented but not deployed;
-OpenClaw and external calendar integrations remain future work. Do not describe
+`Microsoft.Extensions.AI.IChatClient` provide the .NET model abstractions.
+The private ChatGPT Site hosts the production MCP plugin. The separate Functions
+MCP adapter runs locally. OpenClaw and external calendar integrations remain future work. Do not describe
 planned capabilities as active production behavior.
 
 ## Architecture boundaries
@@ -83,7 +83,7 @@ restore. Keep tests and rehearsals on synthetic data and isolated local stores.
 ## Repository map
 
 - `src/`: Core, API, Storage, Client, Discovery/Scoring/TrackerMaintenance,
-  Functions hosting, Notifications, Telegram, and the undeployed MCP host.
+  Functions hosting, Notifications, Telegram, the ChatGPT Site, and the local MCP adapter.
 - `tests/`: corresponding xUnit suites, both agent eval suites, and migration tests.
 - `tools/SpeakerPipeline.Migrate/`: API-only import/export/cleanup/recovery CLI.
 - `infra/`: reconciliation of the existing estate; follow its README and inspect

@@ -2,11 +2,13 @@
 
 _Current priority updated 2026-11-30. The July audit and phases below record the earlier delivery sequence. The architecture and constraints in [BUILD_PLAN.md](BUILD_PLAN.md) still apply._
 
-## Next implementation priority — Speaker Pipeline in ChatGPT
+## Current priority — Speaker Pipeline in ChatGPT
 
 Deliver a private Speaker Pipeline plugin for ordinary ChatGPT conversations and the **Conference Planning** project. The first release covers the read and write workflows below and brings the existing inventory into the live pipeline for day-to-day use.
 
-The target workspace is Personal Pro. Use a private Site-hosted MCP plugin with the existing Azure pipeline API and the personal Microsoft owner identity. See the [connection and release runbook](chatgpt-planning.md).
+The private Site plugin is deployed in Personal Pro and connects to the Azure pipeline using the Microsoft dashboard owner's identity. The owner tested typed requests in Conference Planning. A live plugin lookup and an edition decline were verified against the API, including the saved reason and a single history entry. [Connection and release runbook](chatgpt-planning.md)
+
+Remaining acceptance work includes the historical inventory import, a dictated request, a spoken lookup and update in Voice Live, and the Conference Planning project instructions.
 
 ### First-release workflows
 
