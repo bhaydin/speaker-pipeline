@@ -35,6 +35,8 @@ internal static class MigrationCli
                     throw new ArgumentException("Repairs output must be a new private file distinct from the report.");
             }
             using var http = new HttpClient(testHandler ?? CreateHandler(options)) { BaseAddress = options.Api, Timeout = TimeSpan.FromMinutes(10) };
+            if (options.Command.StartsWith("inventory-", StringComparison.Ordinal))
+                return await RunInventoryAsync(options, http, output);
             if (options.Command == "recompute")
             {
                 var before = PrivateFiles.Read<SnapshotFile>(options.Source!);
@@ -208,8 +210,52 @@ internal static class MigrationCli
     {
         // No redirects: neither a bearer token nor a sample payload may leave the explicit origin.
         var transport = new HttpClientHandler { AllowAutoRedirect = false };
-        return new OperatorTokenHandler(options.Scope is null ? null : new AzureCliCredential(), options.Scope,
-            maintenance: options.Command is not ("samples" or "import")) { InnerHandler = transport };
+        return new OperatorTokenHandler(options.Scope is null ? null : new AzureCliCredential(new AzureCliCredentialOptions { Subscription = options.Subscription }), options.Scope,
+            maintenance: options.Command is not ("samples" or "import" or "inventory-preview")) { InnerHandler = transport };
+    }
+
+    private static async Task<int> RunInventoryAsync(CliOptions options, HttpClient http, TextWriter output)
+    {
+        var export = options.Snapshot is null ? null : PrivateFiles.Read<SnapshotFile>(options.Snapshot);
+        if (export is not null) ManifestBuilder.ValidateSnapshot(export, options.Api);
+        if (options.Command == "inventory-preview")
+        {
+            var workbook = PlanningWorkbook.Read(options.Source!);
+            var inventory = export is null ? (await new OpportunityApiClient(http).GetOpportunitiesAsync()).ToDictionary(o => o.Slug) :
+                InventoryPlan.ReadOpportunities(export.Snapshot);
+            var decisions = options.Decisions is null ? null : PrivateFiles.Read<InventorySelections>(options.Decisions);
+            var preview = InventoryPreview.Build(options.Api, workbook, inventory, decisions, export?.Snapshot);
+            PrivateFiles.WriteNew(options.Output!, preview);
+            await output.WriteLineAsync($"Inventory preview: {preview.Rows.Count} source rows, {inventory.Count} live editions, {preview.Rows.Count(r => r.Disposition == "create")} additions, {preview.Rows.Count(r => r.Disposition == "update")} updates, {preview.Rows.Count(r => r.Disposition == "review")} require review, {preview.LiveOnly.Length} live-only retained. No writes.");
+            return 0;
+        }
+        var manifest = PrivateFiles.Read<InventoryPreview>(options.Source!);
+        if (manifest.ApiOrigin != options.Api.AbsoluteUri || manifest.PlanHash != manifest.Plan.Fingerprint() ||
+            !export!.Snapshot.WritersFrozen || manifest.Plan.SnapshotChecksum != export.Snapshot.Checksum || !manifest.HasReviewedInventory())
+            throw new ArgumentException("Resolve review rows and generate a target-bound preview from a frozen snapshot.");
+        var request = new InventoryRequest(manifest.Plan, manifest.PlanHash, export.Snapshot, options.Command == "inventory-restore", false);
+        var path = PrivateFiles.ValidatePath(options.Output!);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        JsonSerializer.Serialize(file, new { request.PlanHash, Status = "Interrupted; resume with the same immutable plan, snapshot and a new result path." }, PrivateFiles.Json);
+        file.Flush(true);
+        var result = await Send(false);
+        if (options.Apply) result = await Send(true);
+        file.Position = 0;
+        file.SetLength(0);
+        JsonSerializer.Serialize(file, result, PrivateFiles.Json);
+        file.Flush(true);
+        await output.WriteLineAsync($"Inventory {(request.Restore ? "restore" : "import")} {(result.Applied ? "applied" : "preflight")}: {result.Changed} changes, {result.PreviouslyCompleted} already completed, {result.Unapplied} never applied.");
+        return 0;
+
+        async Task<InventoryResult> Send(bool apply)
+        {
+            var reply = await PostAsync<InventoryRequest, InventoryResult>(http, "v1/admin/data/inventory", request with { Apply = apply });
+            if (reply.PlanHash != request.PlanHash || reply.Restore != request.Restore || reply.Applied != apply ||
+                reply.Changed + reply.PreviouslyCompleted + reply.Unapplied != request.Plan.Changes.Length)
+                throw new ArgumentException("Inventory response does not match the reviewed operation.");
+            return reply;
+        }
     }
 
     private static async Task<T> GetAsync<T>(HttpClient http, string path)

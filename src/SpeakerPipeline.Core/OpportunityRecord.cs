@@ -1,8 +1,14 @@
+using System.Text.Json.Serialization;
+
 namespace SpeakerPipeline.Core;
 
 public enum OpportunityStatus { New, Monitor, Outreach, SubmitNow, Drafting, Submitted, Accepted, NotPursuing, Delivered, Rejected, Dropped, Review }
 public enum PlacementSource { Pipeline, User, Migration }
-public enum OpportunityAction { SetStatus, Submitted, Snooze7Days, Drop, FollowPipeline, Restore, SaveNotes, Feedback, SetRepeatTalkOverride, RetireFeedback }
+public enum OpportunityAction
+{
+    SetStatus, Submitted, Snooze7Days, Drop, FollowPipeline, Restore, SaveNotes, Feedback, SetRepeatTalkOverride, RetireFeedback,
+    SetOwnerPlan, AppendNote, DeclineEdition, DeferEdition, CancelRevisit, RecordLead,
+}
 public enum FeedbackReason { WrongAudience, TooFar, BadTiming, AlreadySpokeThere, NotMyTopic, Other }
 
 /// <summary>The authoritative opportunity aggregate. ETag applies to facts and user/system state together.</summary>
@@ -22,6 +28,11 @@ public sealed record OpportunityRecord
     public DateTimeOffset? UserTouchedAtUtc { get; init; }
     public DateTimeOffset? SnoozedUntilUtc { get; init; }
     public string? UserNotes { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? OwnerPriority { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProposedTalkAngle { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OwnerNextAction { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DeclineReason { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? RevisitYear { get; init; }
     public bool DoNotResurface { get; init; }
     public bool RepeatTalkOverride { get; init; }
     public SubmissionStatus? RecordedSubmissionStatus { get; init; }
@@ -56,10 +67,17 @@ public sealed record OpportunityActionRequest
     public bool? RepeatTalkOverride { get; init; }
     public string? FeedbackId { get; init; }
     public string? SupersedesFeedbackId { get; init; }
+    // Omitted values keep older commands' serialized fingerprints replayable.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? OwnerPriority { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ClearOwnerPriority { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProposedTalkAngle { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OwnerNextAction { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? TargetYear { get; init; }
 }
 
 public sealed record OpportunityHistoryEntry
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public OpportunityAction? Action { get; init; }
     public string? EventSlug { get; init; }
     public string? EventName { get; init; }
     public required string Id { get; init; }

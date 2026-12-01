@@ -2,6 +2,19 @@
   "version": "v1",
   "cases": [
     {
+      "id": "rolling-submissions-with-notification-date",
+      "note": "An organizer's notification date does not turn a rolling call into a fixed cutoff.",
+      "modelOutput": "{\"isEvent\":true,\"eventName\":\"Cedar Forum 2028\",\"cfpStatus\":\"Open\",\"cfpDeadline\":null,\"deadlinePrecision\":\"Rolling\",\"deadlineText\":\"rolling submissions\",\"isOrganizerPage\":true,\"cfpEvidenceText\":\"Open for rolling submissions\",\"confidence\":9}",
+      "expected": {
+        "isEvent": true,
+        "eventName": "Cedar Forum 2028",
+        "slug": "cedar-forum-2028",
+        "cfpStatus": "Open",
+        "cfpDeadline": null,
+        "deadlinePrecision": "Rolling"
+      }
+    },
+    {
       "id": "northwoods-open-cfp",
       "note": "Open CFP with a deadline — extraction accuracy, deadline parsing, status Open.",
       "modelOutput": "{\"isEvent\":true,\"eventName\":\"Northwoods Tech Summit 2027\",\"eventType\":\"Conference\",\"location\":\"Minocqua, WI\",\"format\":\"InPerson\",\"cfpStatus\":\"Open\",\"cfpDeadline\":\"2027-01-15T23:59:00Z\",\"focusFit\":[\"AgentOps\"],\"confidence\":9}",

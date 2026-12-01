@@ -55,10 +55,20 @@ public static class ServiceCollectionExtensions
         });
 
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton<IOpportunityRepository>(sp => new OpportunityRepository(
+        services.AddSingleton(sp => new OpportunityRepository(
             sp.GetRequiredService<TableServiceClient>().GetTableClient(sp.GetRequiredService<IOptions<StorageOptions>>().Value.OpportunitiesTableName),
             sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<StorageOptions>>().Value.OpportunitiesEnabled));
+        services.AddSingleton<IOpportunityRepository>(sp => sp.GetRequiredService<OpportunityRepository>());
+        services.AddSingleton<IPlanningLeadService>(sp => sp.GetRequiredService<OpportunityRepository>());
         services.AddSingleton<IOpportunityMigrationService, OpportunityMigrationService>();
+        services.AddSingleton<IPlanningSubmissionService>(sp =>
+        {
+            var opts = sp.GetRequiredService<IOptions<StorageOptions>>().Value;
+            var tables = sp.GetRequiredService<TableServiceClient>();
+            return new PlanningSubmissionService(tables.GetTableClient(opts.OpportunitiesTableName), tables.GetTableClient(opts.SubmissionsTableName),
+                sp.GetRequiredService<IOpportunityRepository>(), sp.GetRequiredService<ISubmissionRepository>(), sp.GetRequiredService<ITalkRepository>(),
+                configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null, sp.GetRequiredService<TimeProvider>());
+        });
 
         services.AddSingleton<ISubmissionRepository>(sp =>
         {

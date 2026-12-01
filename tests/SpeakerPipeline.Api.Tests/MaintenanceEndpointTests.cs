@@ -63,20 +63,39 @@ public sealed class MaintenanceEndpointTests
         if (token is not null) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;
     }
+
+    [Theory]
+    [InlineData(null, true, true, true, HttpStatusCode.Unauthorized)]
+    [InlineData("dev", true, true, true, HttpStatusCode.Forbidden)]
+    [InlineData("maintenance", false, true, true, HttpStatusCode.NotFound)]
+    [InlineData("maintenance", true, false, true, HttpStatusCode.Conflict)]
+    [InlineData("maintenance", true, true, false, HttpStatusCode.Conflict)]
+    [InlineData("maintenance", true, true, true, HttpStatusCode.OK)]
+    public async Task Inventory_mutation_requires_operator_authority_and_freeze(string? token, bool enabled, bool frozen, bool authority, HttpStatusCode expected)
+    {
+        using var factory = new Factory(enabled, frozen, authority);
+        using var client = Client(factory, token);
+        var plan = new InventoryPlan("hash", "snapshot", []);
+        var request = new InventoryRequest(plan, plan.Fingerprint(), Plan().Snapshot, Restore: false, Apply: true);
+        Assert.Equal(expected, (await client.PostAsJsonAsync("/v1/admin/data/inventory", request)).StatusCode);
+        Assert.Equal(expected == HttpStatusCode.OK, factory.Inventory.Called);
+    }
     private static MaintenancePlan Plan() => new()
     {
         OperationId = "cleanup", Snapshot = new() { SnapshotId = "snapshot", Target = new() { TableEndpoint = "http://local" } },
     };
 
-    private sealed class Factory(bool enabled, bool frozen) : WebApplicationFactory<Program>
+    private sealed class Factory(bool enabled, bool frozen, bool authority = false) : WebApplicationFactory<Program>
     {
         public StubMaintenance Service { get; } = new();
+        public StubInventory Inventory { get; } = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Maintenance:Enabled"] = enabled.ToString(), ["Maintenance:FreezeWrites"] = frozen.ToString(),
+                ["Storage:OpportunitiesEnabled"] = authority.ToString(),
                 ["Storage:TableEndpoint"] = "https://test.example.org", ["Storage:ConnectionString"] = "",
                 ["ApplicationInsights:ConnectionString"] = "",
             }));
@@ -84,7 +103,18 @@ public sealed class MaintenanceEndpointTests
             {
                 services.RemoveAll<IPipelineMaintenanceService>();
                 services.AddSingleton<IPipelineMaintenanceService>(Service);
+                services.RemoveAll<IInventoryReconciliationService>();
+                services.AddSingleton<IInventoryReconciliationService>(Inventory);
             });
+        }
+    }
+    private sealed class StubInventory : IInventoryReconciliationService
+    {
+        public bool Called { get; private set; }
+        public Task<InventoryResult> ExecuteAsync(InventoryRequest request, CancellationToken ct = default)
+        {
+            Called = true;
+            return Task.FromResult(new InventoryResult(request.PlanHash, request.Restore, request.Apply, 0, 0, 0));
         }
     }
 

@@ -59,6 +59,24 @@ Pass/Skip map to NotPursuing without suppression; explicit Drop sets Dropped and
 `DoNotResurface=true`. Snooze is an overlay lasting seven days from the accepted
 action, with replay returning the original accepted result without extending expiry.
 
+The aggregate JSON also stores optional owner planning fields. `OwnerPriority`
+is a positive integer with 1 highest. Missing priority means unranked.
+`ProposedTalkAngle` and `OwnerNextAction` are owner-authored text. A
+`SetOwnerPlan` action can update these fields together. Omitting a field
+preserves it. Use `ClearOwnerPriority` or an empty text value to clear it.
+Scoring and discovery preserve the owner plan. `AppendNote` adds a line to
+`UserNotes` under the same version and replay rules as other owner commands.
+
+`DeclineEdition` records the owner's reason in `DeclineReason` and moves the
+current edition to NotPursuing. `DeferEdition` records the target in
+`RevisitYear` and pins the current edition to NotPursuing. Both leave future
+editions eligible for discovery. The follow-up stays visible while the target
+edition or its CFP is unannounced. When exactly one matching edition has
+confirmed open organizer evidence, the follow-up links to it. Multiple matches
+need review. Cancelling a follow-up removes the target year. Changing placement
+replaces the previous edition decision. Immutable action history retains each
+decision, timestamp and actor.
+
 Legacy Monitor/Outreach/SubmitNow/Submitted/Accepted/Delivered retain placement;
 Pass maps to NotPursuing, Skip to Dropped, Quarantine to Review. Existing suppression
 is copied independently. Imported history has Migration provenance, unknown scores,
@@ -80,6 +98,22 @@ new API version, and duplicate commands return the original snapshot and version
 after later mutations. Older command receipts retain their original blank version;
 clients refresh current state before subsequent actions. Dashboard refreshes explicitly
 after a command; command replay never writes an old snapshot back to the aggregate.
+
+Planning URL intake uses the reserved `__planning_leads` partition for immutable
+`lead-<hash>` command bindings. Each binding fingerprints the owner's request
+and pins the prepared edition and expected version. The same command checks its
+binding before contacting discovery again. In the edition partition, the facts,
+owner note, history and `planning-lead-result-<hash>` receipt commit together.
+Retries return the recorded result even after a later edit or a change to the
+conference website.
+
+Chat and discovery reserve new editions in the same partition using
+`identity-<hash>` rows for the slug, edition year and name, and canonical dated
+URLs. Concurrent organizer and CFP links can identify a single edition even
+when their published names differ. An ordinary URL-based creation stores a
+`facts-<hash>` recovery record and an `EditionCreation` marker on the current
+row. Only an explicit owner action creates owner history.
+
 Idempotent score replay precedes current-input validation. New actionable scores cannot
 bypass known hard calendar conflicts; SubmitNow also requires an HTTP(S) CFP URL plus
 observed Open status or a future deadline, and
@@ -138,6 +172,22 @@ or an explicitly reviewed reverse migration; switching back to an old Events wri
 would fork the data. See the production runbook and the actionable-pipeline rollout
 instructions before enabling authority.
 
+### Planning inventory import
+
+The maintenance-only inventory endpoint reconciles reviewed workbook decisions into the
+authoritative Opportunities table. Apply requires frozen writers, a frozen target-bound
+snapshot, the workbook fingerprint and the exact reviewed plan. Cloud data files remain private.
+Each affected edition commits its conditional current-row change and a `history-inventory-{planHash}`
+receipt in one table transaction. The receipt records source fingerprint, historical evidence
+and resulting logical version. Later previews recognize the same source content after a workbook
+save or row move and preserve subsequent owner activity.
+
+Scoped restore uses the archived snapshot, verifies the accepted version and records a
+`history-inventory-{planHash}-restore` receipt. Updated editions regain their prior logical
+fields with a fresh version. A created edition can be removed only while it still has the
+imported version and has acquired no submissions. The audit history remains available.
+See the [workbook reconciliation procedure](../tools/SpeakerPipeline.Migrate/README.md#planning-workbook-reconciliation).
+
 ## Events
 
 One row represents a speaking opportunity. Slugs are URL-safe keys such as the
@@ -156,6 +206,8 @@ fictional `northwoods-tech-summit-2027`. The normal partition is `events`.
 | `CfpDeadline` | DateTime | No | UTC submission deadline |
 | `CfpUrl` | string | No | Submission page |
 | `CfpStatus` | string | No | `Open`, `Closed`, `NotYetOpen`, `Unknown`, `RevalidateLive` |
+| `CfpEvidence` | object in opportunity JSON | No | Source URL, organizer-source flag, observed status and verification time, published cutoff text, deadline and precision (`Unknown`, `DateOnly`, `ZonedTime`, `Rolling`) |
+| `EditionNameAliases`, `EditionSourceUrls` | lists in opportunity JSON | No | Names and source URLs associated with this edition |
 | `EventUrl` | string | No | Canonical event page |
 | `Location` | string | No | Place or virtual location |
 | `Format` | string | No | `InPerson`, `Virtual`, `Hybrid` |
@@ -202,6 +254,21 @@ event and talk references; Azure Table Storage does not enforce foreign keys.
 Submissions represent recorded submissions, not Telegram `/approve` intent.
 Tracker derives event categories from submission statuses. There is no
 `Delivered` submission status and no automatic talk-delivery increment today.
+
+Submission reads expose the physical entity ETag. The planning command needs
+the observed opportunity version, an idempotency key and the actual talk. A new
+record needs the title, abstract and original submission date. An outcome
+update uses the existing submission ID and its exact ETag. The title, abstract,
+talk identity and original submission time remain part of the factual record.
+
+The command reserves one operation per edition in its opportunity partition.
+A conditional submission write stores an `AppliedPlanningSubmission` marker on
+the actual submission row. A second transaction reconciles all talks' outcomes
+on the latest opportunity, writes the owner's immutable audit entry and result,
+and releases the reservation. Retrying the same command returns its accepted
+result. An interrupted operation can also be finished by the next submission
+command for that edition. Each step preserves unrelated owner decisions and
+legacy submission properties.
 
 Fictional examples: [sample-submissions.json](../samples/sample-submissions.json).
 Use placeholders instead of real contact details in documentation.

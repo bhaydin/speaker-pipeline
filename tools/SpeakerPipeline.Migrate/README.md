@@ -211,3 +211,38 @@ the same keys. Disable discovery and notifications for a controlled initial impo
 Exit codes: `0` success/preview, `1` invalid input or target, `2` request,
 authentication, or filesystem failure. Output reports counts and operation IDs;
 it does not print credentials, API response bodies, or entity content.
+
+## Planning workbook reconciliation
+
+Use `inventory-preview` to compare the private planning workbook with the authoritative opportunity inventory. The command reads the six status sheets, recognizes Excel dates and source hyperlinks, and retains the original status, date text, talk angle, notes and lead provenance in its private report. It treats workbook text as data. Date-only and unverified cutoff text alone cannot establish that a CFP is open.
+
+Start outside Git with a new private output path. The first command reads the live opportunity API. Supply `--subscription <hosting-subscription-guid>` when the Azure CLI default points elsewhere. The scope is that of the pipeline API in its hosting tenant.
+
+```sh
+dotnet run --project tools/SpeakerPipeline.Migrate -- inventory-preview --api https://pipeline.example/ --scope api://example/.default --source /private/planning.xlsx --output /private/first-preview.json
+```
+
+Inspect `rows`, `liveOnly` and `plan.changes`. Each proposed change includes the edition slug, expected prior version, exact historical values and source row. Each live-only edition is retained. An existing confirmed submission, an explicit conflicting owner decision, an uncertain edition match, duplicate workbook entries, or a timed deferral without a year requires review. A passed edition stays eligible in future years. An unspecified deferral retains its wording and gets an owner next action.
+
+Resolve rows in a separate private file. Copy `plan.workbookHash` from the preview to bind the decisions to the exact workbook. A `match` selects an edition while preserving all decision checks. A `review` keeps a decision pending. A `use` applies the reviewed workbook fields to an existing slug. A `new` requires an available slug when identity was ambiguous. A `keep` records why the live state should be retained or why a workbook row should be withheld. Include the reason for each decision. Use an explicit target year to defer an edition. Recording a historical board placement never creates a per-talk submission.
+
+Use `facts` with an existing slug to record organizer evidence while preserving the full owner plan, placement and submissions. Use `verifiedCfp` for the organizer page, observation time, call status, cutoff precision and published text. Use `editionDates` for one continuous span of program days, including its organizer page, observation time, published start and end dates and a description. Dates use the organizer's calendar. For separate program days with a gap, omit `editionDates` and list the actual days and source in the private review file. A `facts` decision also needs a verified CFP or a continuous calendar range. A reason alone stays in private review. A distinct submission portal belongs in `submissionUrl` when the evidence verifies it. Otherwise the current submission link is retained. The private per-row receipt preserves both the original workbook data and the source for each correction. A reviewed addition can use the same evidence fields.
+
+```json
+{
+  "workbookHash": "<from preview>",
+  "decisions": [
+    { "row": "Passed!A6", "action": "match", "slug": "fictional-summit-2028", "reason": "Same organizer and edition dates" },
+    { "row": "Watch and deferred!A9", "action": "use", "slug": "fictional-forum-2028", "revisitYear": 2029, "reason": "Owner selected the following edition" }
+  ]
+}
+```
+
+For the final preview, use the [production runbook](../../docs/production-rollout.md) to pause and drain writers, enable maintenance, freeze writes and export a fresh private snapshot. Rehearse recovery against a synthetic local inventory. Supply the frozen snapshot and the reviewed decisions when generating the final manifest. The CLI rejects unresolved rows, changed plan checksums, different targets and stale inventory versions. Keep the workbook, decisions, snapshots, previews and receipts outside Git.
+
+```sh
+dotnet run --project tools/SpeakerPipeline.Migrate -- inventory-preview --api https://pipeline.example/ --source /private/planning.xlsx --decisions /private/decisions.json --snapshot /private/frozen.json --output /private/final.json
+dotnet run --project tools/SpeakerPipeline.Migrate -- inventory-apply --api https://pipeline.example/ --scope api://example/.default --source /private/final.json --snapshot /private/frozen.json --output /private/preflight.json
+```
+
+Add `--apply` with a new output path to execute the reviewed changes. `inventory-restore` accepts the same manifest, original snapshot and scope, previews by default, and restores only the records touched by that import. A restored new edition is removed only if its version still matches the import and it has no submissions. Each edition and its durable receipt commit in one transaction. After interruption, reuse the exact manifest and snapshot with a new result path. A later edit stops recovery for review. Re-export and re-preview to confirm zero additions and to check the historical decisions and retained leads before resuming writers.

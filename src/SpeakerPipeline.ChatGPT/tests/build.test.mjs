@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+test("the private Site build can repeat and refuses stray files or incompatible bindings", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "planning-site-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, ".openai"));
+  const manifest = { project_id: "fixture", capabilities: ["mcp"], r2: "BUCKET", d1: null };
+  const configure = extra => writeFile(join(dir, ".openai", "hosting.json"), JSON.stringify({ ...manifest, ...extra }));
+  const build = () => promisify(execFile)(process.execPath, [fileURLToPath(new URL("../build.mjs", import.meta.url))], { cwd: dir });
+  await writeFile(join(dir, "worker.js"), "export default {};");
+  await configure({ static: true });
+  await assert.rejects(build, /registered MCP Worker/);
+  await configure({ d1: "another-store" });
+  await assert.rejects(build, /registered MCP Worker/);
+  await configure({});
+  await build();
+  await build();
+  assert.equal(await readFile(join(dir, "dist", "server", "index.js"), "utf8"), "export default {};");
+  await mkdir(join(dir, "drizzle"));
+  await assert.rejects(build, /Unexpected Site migrations/);
+  await rm(join(dir, "drizzle"), { recursive: true });
+  await writeFile(join(dir, "dist", "unexpected.txt"), "fixture");
+  await assert.rejects(build, /Unexpected Site build output/);
+});

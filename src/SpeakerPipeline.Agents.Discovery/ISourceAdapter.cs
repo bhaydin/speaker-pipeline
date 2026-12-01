@@ -49,6 +49,7 @@ public sealed record DiscoveryCandidate
 
     /// <summary>Structured event from a feed that maps straight to the tracker — no LLM call. Null for text pages.</summary>
     public ExtractedEvent? Extracted { get; init; }
+    public CfpRecheckTarget? Recheck { get; init; }
 
     /// <summary>Wraps a raw page that still needs extraction.</summary>
     public static DiscoveryCandidate ForPage(SourcePage page) => new()

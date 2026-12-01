@@ -9,6 +9,38 @@ namespace SpeakerPipeline.Storage.Tests;
 public sealed class OpportunityAzuriteTests
 {
     [MaintenanceAzuriteFact]
+    public async Task Owner_plans_replay_once_and_survive_evidence_refresh_and_rescoring()
+    {
+        var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));
+        await table.CreateAsync();
+        try
+        {
+            var repository = new OpportunityRepository(table, TimeProvider.System);
+            var evidence = new CfpEvidenceRecord("https://example.invalid/cfp", DateTimeOffset.UtcNow.AddDays(-1),
+                CfpStatus.Open, null, CfpDeadlinePrecision.Rolling, null, true);
+            var original = await repository.UpsertFactsAsync(Event() with { CfpEvidence = evidence });
+            var plan = Action(OpportunityAction.SetOwnerPlan) with { OwnerPriority = 1, ProposedTalkAngle = "Observability", OwnerNextAction = "Check schedule" };
+            var planned = await repository.ApplyActionAsync(original.Slug, plan, original.ETag, "owner");
+            var append = Action(OpportunityAction.AppendNote) with { Note = "Ask about the workshop." };
+            var noted = await repository.ApplyActionAsync(original.Slug, append, planned.ETag, "owner");
+            var latest = await repository.UpsertFactsAsync(OpportunityMapping.Project(noted) with
+                { CfpEvidence = evidence with { CheckedAtUtc = DateTimeOffset.UtcNow }, LastVerifiedUtc = DateTimeOffset.UtcNow });
+            Assert.Equal(noted.ScoringInputRevision, latest.ScoringInputRevision);
+            var rescored = await repository.ApplyDecisionAsync(Score(latest));
+            Assert.Equal(1, rescored.OwnerPriority);
+            Assert.Equal("Observability", rescored.ProposedTalkAngle);
+            Assert.Equal("Check schedule", rescored.OwnerNextAction);
+            Assert.Equal(append.Note, rescored.UserNotes);
+            Assert.Equal(noted.ETag, (await repository.ApplyActionAsync(original.Slug, append, planned.ETag, "owner")).ETag);
+            var entries = await repository.GetHistoryAsync(original.Slug);
+            Assert.Single(entries, e => e.Action == OpportunityAction.AppendNote);
+            Assert.Contains(entries, e => e.Action == OpportunityAction.SetOwnerPlan && e.Actor == "owner" && e.Reason!.Contains("Observability"));
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => repository.ApplyActionAsync(original.Slug, plan with
+                { IdempotencyKey = "stale-plan" }, planned.ETag, "owner"));
+        }
+        finally { await table.DeleteAsync(); }
+    }
+    [MaintenanceAzuriteFact]
     public async Task Actionable_decision_guards_apply_without_catalog_and_idempotent_replay_precedes_new_guards()
     {
         var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));

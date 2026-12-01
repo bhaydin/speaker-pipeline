@@ -18,7 +18,7 @@ public sealed class IngestHttpTrigger(IEventIngestService ingest, ILogger<Ingest
 {
     [Function("IngestHttpTrigger")]
     public async Task<HttpResponseData> Run(
-        [HttpTrigger(AuthorizationLevel.Function, "post", Route = "discovery/ingest")] HttpRequestData request,
+        [HttpTrigger(AuthorizationLevel.Function, "post", Route = "discovery/ingest/{operation?}")] HttpRequestData request,
         CancellationToken ct)
     {
         IngestRequest? body;
@@ -40,8 +40,24 @@ public sealed class IngestHttpTrigger(IEventIngestService ingest, ILogger<Ingest
             return bad;
         }
 
-        logger.LogInformation("Ingest requested for {Url}", body.Url);
-        var result = await ingest.IngestAsync(body.Url, body.Note, ct);
+        // Only the new package serves the /prepare subroute. A caller requiring a read-only
+        // plan must use it so an older Function can never interpret its request as legacy intake.
+        var operation = ResolveOperation(request.Url, body.Mode);
+        if (operation is null)
+        {
+            var bad = request.CreateResponse(HttpStatusCode.BadRequest);
+            await bad.WriteAsJsonAsync(new { error = "Unknown or conflicting intake operation." }, ct);
+            return bad;
+        }
+        if (operation == "prepare")
+        {
+            var planned = await ingest.PrepareAsync(body.Url, body.Note, body.Selection, ct);
+            var preparedResponse = request.CreateResponse(HttpStatusCode.OK);
+            await preparedResponse.WriteAsJsonAsync(planned, ct);
+            return preparedResponse;
+        }
+        var result = body.Selection is null ? await ingest.IngestAsync(body.Url, body.Note, ct) :
+            await ingest.IngestReviewedAsync(body.Url, body.Note, body.Selection, ct);
 
         // The URL was well-formed but not usable — report as 422 so callers can distinguish
         // a bad request from a page that simply wasn't an event.
@@ -54,5 +70,13 @@ public sealed class IngestHttpTrigger(IEventIngestService ingest, ILogger<Ingest
         return response;
     }
 
-    private sealed record IngestRequest(string Url, string? Note);
+    internal static string? ResolveOperation(Uri requestUrl, string? requestedMode)
+        => (requestUrl.Segments.Last().TrimEnd('/'), requestedMode) switch
+        {
+            ("prepare", null or "prepare") or ("ingest", "prepare") => "prepare",
+            ("ingest", null or "apply") => "apply",
+            _ => null,
+        };
+
+    private sealed record IngestRequest(string Url, string? Note, IngestSelection? Selection, string? Mode);
 }

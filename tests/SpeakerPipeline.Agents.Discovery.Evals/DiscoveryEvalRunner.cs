@@ -58,6 +58,8 @@ public class DiscoveryEvalRunner
                 {
                     failures.Add($"cfpDeadline: {extracted.CfpDeadline?.ToString("o") ?? "null"} != {c.Expected.CfpDeadline ?? "null"}");
                 }
+                if (extracted.DeadlinePrecision != c.Expected.DeadlinePrecision)
+                    failures.Add($"deadline precision: {extracted.DeadlinePrecision} != {c.Expected.DeadlinePrecision}");
                 if (extracted.Format != ParseFormat(c.Expected.Format))
                 {
                     failures.Add($"format: {extracted.Format?.ToString() ?? "null"} != {c.Expected.Format ?? "null"}");
@@ -126,6 +128,8 @@ public class DiscoveryEvalRunner
         public string Slug { get; init; } = string.Empty;
         public string CfpStatus { get; init; } = "Unknown";
         public string? CfpDeadline { get; init; }
+        [JsonConverter(typeof(JsonStringEnumConverter<CfpDeadlinePrecision>))]
+        public CfpDeadlinePrecision DeadlinePrecision { get; init; }
         public string? Format { get; init; }
     }
 

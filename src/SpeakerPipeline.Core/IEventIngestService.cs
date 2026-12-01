@@ -10,7 +10,16 @@ namespace SpeakerPipeline.Core;
 public interface IEventIngestService
 {
     Task<IngestResult> IngestAsync(string url, string? note = null, CancellationToken ct = default);
+    Task<IngestResult> IngestReviewedAsync(string url, string? note, IngestSelection selection, CancellationToken ct = default)
+        => Task.FromResult(IngestResult.Failed(IngestStatus.NeedsReview, "This client does not support edition selection."));
+    Task<PreparedIngest> PrepareAsync(string url, string? note, IngestSelection? selection, CancellationToken ct = default)
+        => throw new NotSupportedException("This service does not support read-only intake preparation.");
 }
+
+public sealed record IngestSelection(string Slug, string ETag);
+
+/// <summary>Proposed result and exact edition version read during preparation. Preparation never writes.</summary>
+public sealed record PreparedIngest(IngestResult Result, EventRecord? Facts, string? ExpectedETag);
 
 /// <summary>Outcome of a manual ingest attempt.</summary>
 public sealed record IngestResult
@@ -24,6 +33,7 @@ public sealed record IngestResult
     public string? EventName { get; init; }
     public EventCategory? Category { get; init; }
     public int Confidence { get; init; }
+    public IReadOnlyList<string> CandidateSlugs { get; init; } = [];
 
     public static IngestResult Failed(IngestStatus status, string message) => new() { Status = status, Message = message };
 }
@@ -48,4 +58,7 @@ public enum IngestStatus
 
     /// <summary>Extraction confidence was below even the human-vouched floor.</summary>
     LowConfidence,
+
+    /// <summary>Edition identity or a concurrent edit requires review before an update.</summary>
+    NeedsReview,
 }

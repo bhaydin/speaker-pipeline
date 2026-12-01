@@ -1,0 +1,28 @@
+# Speaker Pipeline in ChatGPT
+
+The release connects ordinary chats and the Conference Planning project to a private ChatGPT Site. Azure owns edition identity, organizer evidence, board state, history and talk submissions. The Site forwards requests over HTTPS to the owner-only `/v1/planning` API.
+
+## Hosting and identity
+
+Personal Pro supports read/fetch on externally hosted custom MCP connections. A private Site can publish a plugin with write tools. This release uses the Site for the transport and the existing Azure API and discovery Function for all business operations. The older Azure Functions MCP adapter remains usable locally. [Site-hosted plugins](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) · [Custom connections](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+
+The Site identifies callers using the platform's site-scoped authenticated user ID. The speaker opens the private Site and signs in to Microsoft. The authorization-code flow selects an account and uses PKCE. The API validates a v2 access token's signature, issuer, audience, expiry, client, delegated `Planning.Manage` scope and the dashboard owner's tenant and object ID. Its business commands derive the audit actor from that token. An account with machine API access or a dashboard cookie alone cannot enter this interface.
+
+The Site's private `BUCKET` holds only login state and encrypted, per-user OAuth grants. The server binds each encrypted value to its Site user, consumes sign-in state once, and conditionally updates renewed credentials. A user can disconnect from the Site. New tools and changes to access require publishing a reviewed private Site version.
+
+Open the dashboard's `/dashboard/login` URL to choose the Microsoft account. The private Site also has a **Choose another Microsoft account** button. Use the account that owns the dashboard for both, and select the ChatGPT workspace that contains Conference Planning.
+
+## Release and rollback
+
+1. Preview the two single-tenant registrations using [the identity setup script](../scripts/configure-planning-identity.ps1) with the personal subscription ID, dashboard owner tenant ID and exact private Site origin. Verify the target before applying. The API exposes the delegated scope `Planning.Manage`. The Site client requests that scope and uses `/oauth/complete` on the private Site as its web callback. Verify both application IDs.
+2. Configure the API's `Planning__Audience` (resource application ID), `Planning__ClientId` (Site application ID), and the existing dashboard owner settings. Supply `Planning__IngestEndpoint` for the discovery Function and `Planning__IngestFunctionKey` as a Key Vault reference to a function-specific key. Keep the feature disabled until the tested API and agents are deployed.
+3. Set Site runtime values `SITE_ORIGIN`, `PIPELINE_ORIGIN` (HTTPS origins without a trailing slash), `ENTRA_TENANT_ID`, `PLANNING_AUDIENCE`, and `ENTRA_CLIENT_ID`. Configure `ENTRA_CLIENT_SECRET` and a random 32-byte base64url `GRANT_ENCRYPTION_KEY` as secrets. Protect the encryption key across releases. Changing it requires existing users to reconnect.
+4. Deploy successful main CI artifacts through the manual production workflow. Extract its `planning-site.zip` into the registered private Site source checkout. Preserve the Site's private `.openai/hosting.json` with its assigned `project_id`, `capabilities: ["mcp"]`, `r2: "BUCKET"`, and `d1: null`. Run `node --test` and `node build.mjs`, push that tested source to the private Site and publish the matching build. Keep the previous Site version and successful Azure release ID privately.
+5. Enable `Planning__Enabled` on the API. Verify an anonymous planning request returns 401. Install the private plugin, link the Microsoft owner account and verify an explicitly chosen reversible change appears once under the owner in dashboard history. Test an alternate account, a stale ETag, repeat URL intake and a per-talk outcome. Complete the [private inventory preview, recovery rehearsal and reviewed import](../tools/SpeakerPipeline.Migrate/README.md) before switching the project to the live inventory.
+6. In a fresh ordinary chat and a fresh project chat, select Speaker Pipeline and verify an open-CFP lookup and a backlog change. Exercise keyboard input, dictation and Voice Live, including on-screen approval when requested. Then add the following to the Conference Planning project instructions.
+
+> Use Speaker Pipeline for current speaking opportunities, board status and recorded submissions. Show the organizer source and deadline precision when discussing open CFPs. Save my explicit backlog decisions there. Ask me which edition or talk I mean when a match is ambiguous. Record a submission only after I confirm the talk and its actual details.
+
+For rollback, disable `Planning__Enabled` to stop planning API access, then redeploy the previous private Site version and the prior successful Azure packages as needed. Keep the stored inventory and command histories. Recover reviewed import operations through their separate data-recovery procedure. Monitor API response status, discovery outcomes and authenticated smoke checks without logging tokens, source URLs or personal notes.
+
+Record the Site client credential's expiry privately. Before it expires, create a replacement on the same client, update the Site secret, deploy the new environment revision and verify owner access. Revoke the superseded credential after verification.

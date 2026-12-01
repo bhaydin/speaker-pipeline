@@ -29,12 +29,30 @@
             @if (notice is not null) { <div class="notice success" role="status">@notice</div> }
             @if (tab == "board")
             {
+                var revisits = OpportunityRevisits.Find(opportunities, now);
                 <section class="metrics" aria-label="Pipeline summary">
                     <div><span>Ready for a next step</span><strong>@opportunities.Count(o => o.Status is OpportunityStatus.SubmitNow or OpportunityStatus.Outreach && !o.DoNotResurface && !o.IsSnoozed(now))</strong><small>SubmitNow and Outreach</small></div>
                     <div><span>Closing within 14 days</span><strong>@opportunities.Count(o => IsClosingSoon(o.Event) && !Inactive.Contains(o.Status))</strong><small>Keep the deadline in view</small></div>
                     <div><span>New recommendations</span><strong>@opportunities.Count(HasNewVerdict)</strong><small>Your placement stays yours</small></div>
                 </section>
                 <div class="toolbar"><label class="search"><span>⌕</span><input aria-label="Search opportunities" placeholder="Find an event, city, or topic…" @bind="search" @bind:event="oninput" /></label><label class="toggle"><input type="checkbox" @bind="showInactive" @bind:after="EnsureVisibleColumn" /> Show inactive <span>@opportunities.Count(o => Inactive.Contains(o.Status))</span></label><button class="button secondary @(showReview ? "active" : "")" @onclick="ToggleReview">Review inbox · @opportunities.Count(o => o.Status == OpportunityStatus.Review)</button></div>
+                <div class="toolbar">
+                    <label>Owner priority <select @bind="rankFilter"><option value="">All</option><option value="unranked">Unranked</option>@foreach (var rank in opportunities.Select(o => o.OwnerPriority).OfType<int>().Distinct().Order()) { <option value="@rank">@rank</option> }</select></label>
+                    <label>Sort by <select @bind="sort"><option value="deadline">CFP deadline</option><option value="priority">Your priority</option></select></label>
+                </div>
+                @if (revisits.Count > 0)
+                {
+                    <section class="panel" aria-label="Edition follow-ups"><h2>Edition follow-ups</h2>
+                        @foreach (var revisit in revisits)
+                        {
+                            <div class="review-row">
+                                <button class="text-button" @onclick="() => Open(revisit.Source)">@revisit.Source.Event.Name</button>
+                                <span> · @revisit.Source.RevisitYear · @RevisitLabel(revisit.State)</span>
+                                @if (revisit.Target is { } target) { <button class="text-button" @onclick="() => Open(target)">View @target.Event.Name</button> }
+                            </div>
+                        }
+                    </section>
+                }
                 <div class="mobile-columns"><label>Column <select @bind="mobileColumn">@foreach (var column in VisibleColumns) { <option value="@column">@Label(column) (@Filtered(column).Count())</option> }</select></label></div>
                 <section class="board" aria-label="Opportunity board">
                     @foreach (var column in VisibleColumns)
@@ -46,7 +64,9 @@
                                 <article class="card" draggable="true" @ondragstart="() => draggedSlug = item.Slug" @key="item.Slug">
                                     <button class="card-content" @onclick="() => Open(item)">
                                         <div class="card-kicker"><span>@(item.Event.Format == EventFormat.Virtual ? "VIRTUAL" : item.Event.Location ?? "LOCATION TO CONFIRM")</span>@if (IsClosingSoon(item.Event)) { <span class="deadline-badge">@DaysLabel(item.Event.CfpDeadline)</span> }</div>
-                                        <h3>@item.Event.Name</h3><p class="card-dates">CFP @Deadline(item.Event.CfpDeadline) <span>·</span> @EventDates(item.Event)</p>
+                                        <h3>@item.Event.Name</h3><p class="card-dates">CFP @Deadline(item.Event) <span>·</span> @EventDates(item.Event)</p>
+                                        @if (item.OwnerPriority is { } rank) { <span class="talk-chip">Priority @rank</span> }
+                                        @if (item.OwnerNextAction is { } next) { <p>@next</p> }
                                         @if (item.LatestDecision is { } decision) { <p class="rationale">@(decision.FitRationale ?? decision.Rationale)</p> }
                                         else { <p class="rationale muted">@(item.Event.NextAction ?? "Awaiting a grounded recommendation.")</p> }
                                         @if (item.LatestDecision?.MatchedTalks.FirstOrDefault() is { } match) { <div class="talk-chip">▤ @match.Title</div> }
@@ -111,12 +131,36 @@
         <h2 id="detail-title">@current.Event.Name</h2><div class="detail-badges"><span>@Label(current.Status)</span>@if (current.SystemVerdict is { } verdict) { <span>Pipeline: @verdict</span> }@if (current.DoNotResurface) { <span>Do not resurface</span> }@if (current.SnoozedUntilUtc is { } snoozed && current.IsSnoozed(now)) { <span>Snoozed until @CentralTime(snoozed)</span> }@if (current.RecordedSubmissionStatus is { } recorded) { <span>Submission record: @recorded</span> }</div>
         @if (error is not null) { <div class="notice error" role="alert">@error</div> }
         @if (notice is not null) { <div class="notice success" role="status">@notice</div> }
-        <dl class="facts"><div><dt>CFP closes</dt><dd>@Deadline(current.Event.CfpDeadline) · @DaysLabel(current.Event.CfpDeadline)</dd></div><div><dt>Event</dt><dd>@EventDates(current.Event)</dd></div><div><dt>Location</dt><dd>@(current.Event.Format == EventFormat.Virtual ? "Virtual" : current.Event.Location ?? "Unknown")</dd></div><div><dt>Links</dt><dd>@if (SafeUrl(current.Event.CfpUrl) is { } cfp) { <a href="@cfp" target="_blank" rel="noopener noreferrer">CFP ↗</a> } @if (SafeUrl(current.Event.EventUrl) is { } url) { <a href="@url" target="_blank" rel="noopener noreferrer">Event ↗</a> }</dd></div></dl>
+        @if (uncertain.ContainsKey(current.Slug))
+        {
+            <button class="button secondary" disabled="@busy" @onclick="() => RetryAction(current.Slug)">Check and retry the last action</button>
+        }
+        <dl class="facts"><div><dt>CFP closes</dt><dd>@Deadline(current.Event)</dd></div><div><dt>Event</dt><dd>@EventDates(current.Event)</dd></div><div><dt>Location</dt><dd>@(current.Event.Format == EventFormat.Virtual ? "Virtual" : current.Event.Location ?? "Unknown")</dd></div><div><dt>Links</dt><dd>@if (SafeUrl(current.Event.CfpUrl) is { } cfp) { <a href="@cfp" target="_blank" rel="noopener noreferrer">CFP ↗</a> } @if (SafeUrl(current.Event.EventUrl) is { } url) { <a href="@url" target="_blank" rel="noopener noreferrer">Event ↗</a> }</dd></div></dl>
+        <p>CFP status · @(CfpAvailability.IsConfirmedOpen(current.Event, now) ? "Confirmed open" : current.Event.CfpStatus switch {
+            CfpStatus.Closed => "Closed", CfpStatus.NotYetOpen => "Not yet open", CfpStatus.RevalidateLive => "Conflicting sources", _ => "Needs verification" })</p>
+        @if (current.Event.CfpEvidence is { } evidence && SafeUrl(evidence.SourceUrl) is { } source)
+        {
+            <p><a href="@source" target="_blank" rel="noopener noreferrer">CFP source</a> · Checked @CentralTime(evidence.CheckedAtUtc)
+                @if (!string.IsNullOrWhiteSpace(evidence.DeadlineText)) { <span> · Published cutoff @evidence.DeadlineText</span> }
+            </p>
+        }
         @if (current.LatestDecision is { } latest)
         {
             <section class="detail-section"><h3>Why this opportunity</h3><p>@(latest.FitRationale ?? latest.Rationale)</p>@foreach (var match in latest.MatchedTalks) { <div class="matched-talk"><strong>@match.Title</strong><p>@match.Rationale</p></div> }<div class="score-strip"><span>Fit <b>@latest.FitScore/10</b></span><span>Preparation effort <b>@latest.EffortScore/10</b></span><span>Confidence <b>@latest.ConfidenceScore/10</b></span></div><small class="muted">@(latest.RubricVersion is "v4" or "v5" or "v6" ? "Higher effort means more work." : "Historical effort scale; not converted.") Rubric @latest.RubricVersion.</small><p>@latest.EffortRationale</p><p>@latest.GeographyRationale</p></section>
         }
-        <section class="detail-section"><h3>Your next step</h3><div class="action-row"><button class="button primary" disabled="@busy" @onclick="() => Act(OpportunityAction.Submitted)">Submitted</button><button class="button secondary" disabled="@busy" @onclick="() => Act(OpportunityAction.Snooze7Days)">Snooze 7d</button><button class="button danger" disabled="@busy" @onclick="() => pendingStatus = OpportunityStatus.Dropped">Drop</button></div>
+        @if (submissions.Count > 0)
+        {
+            <section class="detail-section"><h3>Recorded talk submissions</h3>
+                @foreach (var submission in submissions.OrderByDescending(s => s.SubmittedOnUtc))
+                {
+                    <p><strong>@submission.TalkTitleUsed</strong> · @submission.Status<br />
+                        Submitted @LocalDate(submission.SubmittedOnUtc)
+                        @if (submission.DecisionReceivedUtc is { } decisionDate) { <span> · Decision @LocalDate(decisionDate)</span> }
+                    </p>
+                }
+            </section>
+        }
+        <section class="detail-section"><h3>Your next step</h3><div class="action-row"><button class="button primary" disabled="@busy" @onclick="() => Act(OpportunityAction.Submitted)">Move to Submitted</button><button class="button secondary" disabled="@busy" @onclick="() => Act(OpportunityAction.Snooze7Days)">Snooze 7d</button><button class="button danger" disabled="@busy" @onclick="() => pendingStatus = OpportunityStatus.Dropped">Drop</button></div>
             <div class="form-row"><label>Move to <select @bind="pendingStatus"><option value="">Choose a column</option>@foreach (var status in AllColumns) { <option value="@status">@Label(status)</option> }</select></label><button class="button secondary" disabled="@(busy || pendingStatus is null)" @onclick="MoveSelected">Save placement</button></div>
             <label>Reason for a drop or demotion <select @bind="reason"><option value="">Choose a reason</option>@foreach (var value in Enum.GetValues<FeedbackReason>()) { <option value="@value">@ReasonLabel(value)</option> }</select></label>
             <label>Optional feedback <textarea rows="2" maxlength="2000" @bind="feedbackText" placeholder="What should the pipeline understand about this opportunity?"></textarea></label>
@@ -126,7 +170,8 @@
             @if (current.DoNotResurface) { <button class="text-button" disabled="@busy" @onclick="() => Act(OpportunityAction.Restore)">Restore to Monitor and allow resurfacing</button> }
             else if (current.PlacementSource != PlacementSource.Pipeline) { <button class="text-button" disabled="@busy" @onclick="() => Act(OpportunityAction.FollowPipeline)">Follow pipeline placement again</button> }
         </section>
-        <section class="detail-section"><h3>Your notes</h3><textarea rows="4" maxlength="8000" @bind="notes" aria-label="Private opportunity notes" placeholder="Contacts, ideas, and anything you want to remember."></textarea><button class="button secondary" disabled="@busy" @onclick="SaveNotes">Save notes</button></section>
+        <OwnerPlanEditor Opportunity="current" Busy="busy" OnAction="SubmitOwnerAction" />
+        <section class="detail-section"><h3>Your notes</h3><textarea rows="4" maxlength="8000" @bind="notes" aria-label="Private opportunity notes" placeholder="Contacts, ideas, and anything you want to remember."></textarea><button class="button secondary" disabled="@busy" @onclick="SaveNotes">Save edited notes</button></section>
         <section class="detail-section"><h3>Verdict and action history</h3>@if (history.Count == 0) { <p class="muted">No recorded history yet.</p> }@foreach (var entry in history.OrderByDescending(h => h.AtUtc)) { <div class="history-row"><span class="eyebrow">@entry.Kind · @CentralTime(entry.AtUtc)</span>@if (entry.Kind == "Feedback" && entry.Actor is not ("pipeline" or "migration") && entry.Agree is { } agreed) { <p><strong>@(agreed ? "Agreed with verdict" : "Disagreed with verdict")</strong></p> }<p>@if (entry.PreviousVerdict is not null) { <span>@entry.PreviousVerdict → </span> }@(entry.Verdict?.ToString() ?? entry.Status?.ToString())</p><p>@if (entry.ReasonCode is { } code) { <strong>@ReasonLabel(code). </strong> }@(entry.Reason ?? entry.Decision?.Rationale)</p><DecisionHistory Entry="entry" />@if (ActiveFeedback(entry)) { <div class="action-row"><button class="text-button" disabled="@busy" @onclick="() => CorrectFeedback(entry)">Correct feedback</button><button class="text-button" disabled="@busy" @onclick="() => RetireFeedback(entry)">Retire feedback</button></div> }</div> }</section>
     </section></div>
 }
@@ -141,9 +186,12 @@
     private IReadOnlyList<TalkRecord> legacyTalks = [];
     private IReadOnlyList<AgentRunRecord> runs = [];
     private IReadOnlyList<OpportunityHistoryEntry> history = [];
+    private IReadOnlyList<SubmissionRecord> submissions = [];
     private OpportunityRecord? selected;
     private bool loading = true, busy, showInactive, showReview, repeatOverride;
     private string tab = "board", search = "", notes = "", feedbackText = "";
+    private string rankFilter = "", sort = "deadline";
+    private readonly Dictionary<string, (OpportunityRecord Item, OpportunityActionRequest Command)> uncertain = new();
     private string? error, notice, draggedSlug, correctingFeedbackId;
     private string legacySlug = "", canonicalId = "", reviewDeliveryId = "", reviewPrecision = "unknown", reviewDeliveryStatus = "planned", reviewCity = "", reviewSeries = "", reviewAlias = "";
     private DateTime? reviewDate;
@@ -179,12 +227,35 @@
     private void EnsureVisibleColumn() { if (!VisibleColumns.Contains(mobileColumn)) mobileColumn = VisibleColumns.First(); }
     private string TabClass(string value) => tab == value ? "nav-item selected" : "nav-item";
     private bool Matches(string value) => string.IsNullOrWhiteSpace(search) || value.Contains(search, StringComparison.OrdinalIgnoreCase);
-    private IEnumerable<OpportunityRecord> Filtered(OpportunityStatus status) => opportunities.Where(o => o.Status == status && Matches(o.Event.Name + " " + o.Event.Location + " " + string.Join(" ", o.Event.FocusFit))).OrderBy(o => o.Event.CfpDeadline ?? DateTimeOffset.MaxValue).ThenBy(o => o.Event.Name);
+    private static string RevisitLabel(RevisitState state) => state switch
+    {
+        RevisitState.Open => "CFP open",
+        RevisitState.Closed => "CFP closed",
+        RevisitState.NeedsReview => "Multiple editions match",
+        RevisitState.AlreadyDecided => "Edition already has a decision",
+        RevisitState.AwaitingConfirmation => "Awaiting confirmed CFP",
+        _ => "Awaiting edition details",
+    };
+    private IEnumerable<OpportunityRecord> Filtered(OpportunityStatus status)
+    {
+        var filtered = opportunities.Where(o => o.Status == status &&
+            (rankFilter.Length == 0 || rankFilter == (o.OwnerPriority?.ToString() ?? "unranked")) &&
+            Matches(string.Join(" ", o.Event.Name, o.Event.Location, string.Join(" ", o.Event.FocusFit),
+                o.ProposedTalkAngle, o.OwnerNextAction, o.UserNotes)));
+        return filtered.OrderBy(o => sort == "priority" ? o.OwnerPriority ?? int.MaxValue : 0)
+            .ThenBy(o => o.Event.CfpDeadline ?? DateTimeOffset.MaxValue).ThenBy(o => o.Event.Name);
+    }
     private static bool HasNewVerdict(OpportunityRecord o) => o.PlacementSource != PlacementSource.Pipeline && o.LatestDecisionId is not null && o.LastSeenDecisionId != o.LatestDecisionId;
-    private bool IsClosingSoon(EventRecord e) => e.CfpDeadline is { } d && d >= now && (d - now).TotalDays <= 14;
+    private bool IsClosingSoon(EventRecord e) => CfpAvailability.IsConfirmedOpen(e, now) && e.CfpEvidence?.Deadline is { } d && d >= now && (d - now).TotalDays <= 14;
     private string DaysLabel(DateTimeOffset? d) => d is null ? "Deadline unknown" : d < now ? "Closed" : $"{Math.Max(0, (TimeZoneInfo.ConvertTime(d.Value, Central).Date - TimeZoneInfo.ConvertTime(now, Central).Date).Days)}d left";
     private static string LocalDate(DateTimeOffset? d) => d is null ? "Date unknown" : d.Value.ToString("MMM d, yyyy");
-    private static string Deadline(DateTimeOffset? d) => d is null ? "not announced" : TimeZoneInfo.ConvertTime(d.Value, Central).ToString("MMM d, yyyy");
+    private static string Deadline(EventRecord item) => item.CfpEvidence switch
+    {
+        { DeadlinePrecision: CfpDeadlinePrecision.ZonedTime, Deadline: { } d } => CentralTime(d),
+        { DeadlinePrecision: CfpDeadlinePrecision.DateOnly, Deadline: { } d } => d.ToString("MMM d, yyyy") + " (time unannounced)",
+        { DeadlinePrecision: CfpDeadlinePrecision.Rolling } => "rolling",
+        _ => item.CfpDeadline is { } listed ? listed.ToString("MMM d, yyyy") + " (unverified)" : "unannounced",
+    };
     private static string CentralTime(DateTimeOffset d) => TimeZoneInfo.ConvertTime(d, Central).ToString("MMM d, h:mm tt") + " Central";
     private static string DeliveryDate(CatalogDelivery d) => d.DatePrecision switch { "year" => d.Date?.ToString("yyyy") ?? "Year unknown", "month" => d.Date?.ToString("MMM yyyy") ?? "Month unknown", "day" => LocalDate(d.Date), _ => "Date unconfirmed" };
     private static string EventDates(EventRecord e) => e.EventDateStart is null ? "Event date unknown" : LocalDate(e.EventDateStart) + (e.EventDateEnd is { } end && end.Date != e.EventDateStart.Value.Date ? " – " + LocalDate(end) : "");
@@ -195,25 +266,56 @@
     {
         var request = ++detailRequest;
         selected = item; notes = item.UserNotes ?? ""; repeatOverride = item.RepeatTalkOverride;
-        pendingStatus = null; reason = null; feedbackText = ""; history = []; correctingFeedbackId = null; notice = null; error = null;
-        try { var loaded = await Api.GetHistoryAsync(item.Slug); if (request == detailRequest) history = loaded; }
-        catch (HttpRequestException) { if (request == detailRequest) error = "History could not be loaded. The current opportunity is still available."; }
+        pendingStatus = null; reason = null; feedbackText = ""; history = []; submissions = []; correctingFeedbackId = null; notice = null; error = null;
+        var loadHistory = Api.GetHistoryAsync(item.Slug);
+        var loadSubmissions = Api.GetSubmissionsAsync(item.Slug);
+        try { await Task.WhenAll(loadHistory, loadSubmissions); }
+        catch (HttpRequestException) { if (request == detailRequest) error = "Some history or submission details could not be loaded. Reopen the opportunity to try again."; }
+        if (request != detailRequest) return;
+        if (loadHistory.IsCompletedSuccessfully) history = await loadHistory;
+        if (loadSubmissions.IsCompletedSuccessfully) submissions = await loadSubmissions;
     }
     private void Close() { if (!busy) { selected = null; detailRequest++; } }
-    private async Task Act(OpportunityAction action, OpportunityStatus? status = null, string? note = null, bool? agree = null, bool? allowRepeat = null, string? feedbackId = null)
+    private Task Act(OpportunityAction action, OpportunityStatus? status = null, string? note = null, bool? agree = null, bool? allowRepeat = null, string? feedbackId = null)
+        => SubmitOwnerAction(new OpportunityActionRequest
+        {
+            Action = action, Status = status, Note = note ?? feedbackText, Agree = agree,
+            ReasonCode = action is OpportunityAction.Drop or OpportunityAction.SetStatus or OpportunityAction.Feedback ? reason : null,
+            DecisionId = action == OpportunityAction.RetireFeedback || correctingFeedbackId is not null && action == OpportunityAction.Feedback ? null : selected?.LatestDecisionId,
+            RepeatTalkOverride = allowRepeat, FeedbackId = feedbackId, SupersedesFeedbackId = action == OpportunityAction.Feedback ? correctingFeedbackId : null,
+        });
+    private Task SubmitOwnerAction(OpportunityActionRequest command)
     {
-        if (selected is not { } item || busy) return;
+        if (selected is not { } item || busy) return Task.CompletedTask;
+        if (uncertain.ContainsKey(item.Slug))
+        {
+            error = "Check and retry the last action before making another edit.";
+            return Task.CompletedTask;
+        }
+        return SaveAction(item, command with { IdempotencyKey = Guid.NewGuid().ToString("N") });
+    }
+    private Task RetryAction(string slug)
+        => !busy && uncertain.TryGetValue(slug, out var previous) ? SaveAction(previous.Item, previous.Command) : Task.CompletedTask;
+    private async Task SaveAction(OpportunityRecord item, OpportunityActionRequest command)
+    {
         busy = true; error = null; notice = null;
         try
         {
-            var updated = await Api.ActAsync(item, new OpportunityActionRequest { Action = action, IdempotencyKey = Guid.NewGuid().ToString("N"), Status = status, ReasonCode = action is OpportunityAction.Drop or OpportunityAction.SetStatus or OpportunityAction.Feedback ? reason : null, Note = note ?? feedbackText, Agree = agree, DecisionId = action == OpportunityAction.RetireFeedback || correctingFeedbackId is not null && action == OpportunityAction.Feedback ? null : item.LatestDecisionId, RepeatTalkOverride = allowRepeat, FeedbackId = feedbackId, SupersedesFeedbackId = action == OpportunityAction.Feedback ? correctingFeedbackId : null });
+            var updated = await Api.ActAsync(item, command);
+            uncertain.Remove(item.Slug);
             opportunities = opportunities.Select(o => o.Slug == updated.Slug ? updated : o).ToArray();
-            selected = updated; repeatOverride = updated.RepeatTalkOverride;
-            history = await Api.GetHistoryAsync(updated.Slug); notice = "Saved. Telegram and your dashboard use the same state."; pendingStatus = null; correctingFeedbackId = null; reason = null; feedbackText = "";
+            selected = updated; notes = updated.UserNotes ?? ""; repeatOverride = updated.RepeatTalkOverride;
+            notice = "Saved to your backlog."; pendingStatus = null; correctingFeedbackId = null; reason = null; feedbackText = "";
+            try { history = await Api.GetHistoryAsync(updated.Slug); }
+            catch (HttpRequestException) { error = "Saved. Reopen the opportunity to refresh its history."; }
         }
-        catch (DashboardConflictException ex) { error = ex.Message; await RefreshSelected(item.Slug); }
-        catch (HttpRequestException) { error = "The result could not be confirmed. Refresh before trying this action again."; }
-        catch (InvalidOperationException ex) { error = ex.Message; }
+        catch (DashboardConflictException ex) { uncertain.Remove(item.Slug); error = ex.Message; await RefreshSelected(item.Slug); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            uncertain[item.Slug] = (item, command);
+            error = "The result could not be confirmed. Retry the last action to retrieve its result.";
+        }
+        catch (InvalidOperationException ex) { uncertain.Remove(item.Slug); error = ex.Message; }
         finally { busy = false; }
     }
     private async Task RefreshSelected(string slug)
@@ -223,7 +325,7 @@
             var latest = await Api.GetOpportunityAsync(slug);
             if (latest is not null)
             {
-                selected = latest; repeatOverride = latest.RepeatTalkOverride; pendingStatus = null;
+                selected = latest; notes = latest.UserNotes ?? ""; repeatOverride = latest.RepeatTalkOverride; pendingStatus = null;
                 opportunities = opportunities.Select(o => o.Slug == slug ? latest : o).ToArray();
                 history = await Api.GetHistoryAsync(slug);
             }

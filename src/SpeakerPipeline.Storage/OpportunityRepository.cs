@@ -8,7 +8,7 @@ using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Storage;
 
-internal sealed class OpportunityRepository(TableClient client, TimeProvider clock, bool requireMigration = false) : IOpportunityRepository
+internal sealed partial class OpportunityRepository(TableClient client, TimeProvider clock, bool requireMigration = false) : IOpportunityRepository, IPlanningLeadService
 {
     private bool _migrationVerified;
     internal const string CurrentRow = "current";
@@ -78,7 +78,7 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
         var history = new OpportunityHistoryEntry
         {
             Id = HistoryId(now, request.IdempotencyKey), Kind = request.Action == OpportunityAction.RetireFeedback ? "FeedbackRetired" : request.Action == OpportunityAction.Feedback || request.ReasonCode is not null ? "Feedback" : "Action",
-            AtUtc = now, Actor = actor, Status = updated.Status, Reason = request.Note ?? request.Action.ToString(),
+            AtUtc = now, Actor = actor, Action = request.Action, Status = updated.Status, Reason = DescribeAction(request, updated),
             EventSlug = originalFeedback?.EventSlug ?? current.Slug, EventName = scoredContext?.EventName ?? current.Event.Name,
             Decision = originalFeedback is null ? current.LatestDecision : originalFeedback.Decision,
             EventSnapshot = scoredContext?.EventSnapshot ?? (current.LatestDecisionId is null && originalFeedback is null ? current.Event with { ETag = null } : null),
@@ -86,6 +86,24 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
             SupersedesFeedbackId = supersedes,
         };
         return await CommitAsync(entity, updated, history, request.IdempotencyKey, fingerprint, ct).ConfigureAwait(false);
+    }
+
+    private static string DescribeAction(OpportunityActionRequest request, OpportunityRecord updated)
+    {
+        if (request.Action == OpportunityAction.DeferEdition)
+            return $"Revisit the {updated.RevisitYear} edition." + (string.IsNullOrWhiteSpace(request.Note) ? "" : " " + request.Note.Trim());
+        if (request.Action == OpportunityAction.CancelRevisit) return "Cancelled the edition follow-up.";
+        if (request.Action == OpportunityAction.RecordLead)
+            return string.IsNullOrWhiteSpace(request.Note) ? "Tracked lead from URL" : $"Tracked lead from URL. {request.Note.Trim()}";
+        if (request.Action != OpportunityAction.SetOwnerPlan) return request.Note ?? request.Action.ToString();
+        var changes = new List<string>();
+        if (request.OwnerPriority.HasValue || request.ClearOwnerPriority)
+            changes.Add(updated.OwnerPriority is { } rank ? $"Owner priority {rank}" : "Owner priority cleared");
+        if (request.ProposedTalkAngle is not null)
+            changes.Add(updated.ProposedTalkAngle is { } angle ? $"Proposed talk — {angle}" : "Proposed talk cleared");
+        if (request.OwnerNextAction is not null)
+            changes.Add(updated.OwnerNextAction is { } next ? $"Next action — {next}" : "Next action cleared");
+        return string.Join("\n", changes);
     }
 
     public Task<OpportunityRecord> ApplyDecisionAsync(OpportunityScoringRequest request, CancellationToken ct = default)
@@ -135,24 +153,51 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
         if (!response.HasValue)
         {
             if (!string.IsNullOrEmpty(record.ETag)) throw new OpportunityConflictException("The opportunity no longer exists.");
-            var created = new OpportunityRecord
-            {
-                Event = record with { ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = false, RecordedSubmissionStatus = null },
-                ETag = NewVersion(),
-                UserStatus = record.Category == EventCategory.Quarantine ? OpportunityStatus.Review : null,
-                PlacementSource = PlacementSource.Pipeline,
-            };
-            var row = Write(new TableEntity(record.Slug, CurrentRow), created);
-            try
-            {
-                await client.AddEntityAsync(row, ct).ConfigureAwait(false);
-                return (await GetAsync(record.Slug, ct).ConfigureAwait(false))!;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 409) { throw new OpportunityConflictException("Opportunity was concurrently created."); }
+            var sourceUrl = record.EditionSourceUrls?.FirstOrDefault() ?? record.EventUrl ?? record.CfpUrl;
+            return string.IsNullOrWhiteSpace(sourceUrl)
+                ? await FinishFactsCreateAsync(record, null, ct).ConfigureAwait(false)
+                : await ReserveFactsCreateAsync(record, sourceUrl, ct).ConfigureAwait(false);
         }
         var original = response.Value!;
         var current = Read(original);
         RequireETag(current, record.ETag);
+        var updated = MergeFacts(current, record);
+        var now = clock.GetUtcNow();
+        var key = Guid.NewGuid().ToString("n");
+        return await CommitAsync(original, updated, new OpportunityHistoryEntry
+        {
+            Id = HistoryId(now, key), Kind = "Facts", AtUtc = now, Actor = "pipeline", Reason = "Opportunity facts updated",
+            EventSlug = current.Slug, EventName = current.Event.Name,
+        }, key, Hash(JsonSerializer.Serialize(updated.Event, Json)), ct).ConfigureAwait(false);
+    }
+
+    private async Task<OpportunityRecord> FinishFactsCreateAsync(EventRecord record, string? reservationKey, CancellationToken ct)
+    {
+        var created = NewFromFacts(record) with { ETag = NewVersion() };
+        var row = Write(new TableEntity(record.Slug, CurrentRow), created);
+        if (reservationKey is not null) row["EditionCreation"] = reservationKey;
+        try
+        {
+            await client.AddEntityAsync(row, ct).ConfigureAwait(false);
+            return created;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 409)
+        {
+            var existing = await LoadAsync(record.Slug, ct).ConfigureAwait(false);
+            if (reservationKey is not null && existing.GetString("EditionCreation") == reservationKey) return Read(existing);
+            throw new OpportunityConflictException("Opportunity was concurrently created.", Read(existing));
+        }
+    }
+
+    private static OpportunityRecord NewFromFacts(EventRecord record) => new()
+    {
+        Event = record with { ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = false, RecordedSubmissionStatus = null },
+        UserStatus = record.Category == EventCategory.Quarantine ? OpportunityStatus.Review : null,
+        PlacementSource = PlacementSource.Pipeline,
+    };
+
+    private static OpportunityRecord MergeFacts(OpportunityRecord current, EventRecord record)
+    {
         var facts = record with
         {
             Category = current.Event.Category, Priority = current.Event.Priority, DoNotResurface = current.DoNotResurface,
@@ -160,26 +205,25 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
             ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = current.RepeatTalkOverride, RecordedSubmissionStatus = null,
         };
         // Verification timestamps alone do not invalidate an in-flight model decision.
-        var previous = current.Event with { ETag = null, ScoringInputRevision = 0, LastVerifiedUtc = null, RepeatTalkOverride = current.RepeatTalkOverride, RecordedSubmissionStatus = null };
-        var material = JsonSerializer.Serialize(previous, Json) != JsonSerializer.Serialize(facts with { LastVerifiedUtc = null }, Json);
-        var updated = current with { Event = facts, ScoringInputRevision = current.ScoringInputRevision + (material ? 1 : 0) };
-        var now = clock.GetUtcNow();
-        var key = Guid.NewGuid().ToString("n");
-        return await CommitAsync(original, updated, new OpportunityHistoryEntry
-        {
-            Id = HistoryId(now, key), Kind = "Facts", AtUtc = now, Actor = "pipeline", Reason = "Opportunity facts updated",
-            EventSlug = current.Slug, EventName = current.Event.Name,
-        }, key, Hash(JsonSerializer.Serialize(facts, Json)), ct).ConfigureAwait(false);
+        var previous = current.Event with { ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = current.RepeatTalkOverride, RecordedSubmissionStatus = null };
+        var material = ScoringFacts(previous) != ScoringFacts(facts);
+        return current with { Event = facts, ScoringInputRevision = current.ScoringInputRevision + (material ? 1 : 0) };
     }
 
-    private async Task<OpportunityRecord> CommitAsync(TableEntity original, OpportunityRecord updated, OpportunityHistoryEntry history, string key, string fingerprint, CancellationToken ct)
+    private static string ScoringFacts(EventRecord facts) => JsonSerializer.Serialize(facts with
+    {
+        LastVerifiedUtc = null,
+        CfpEvidence = facts.CfpEvidence is { } evidence ? evidence with { CheckedAtUtc = default } : null,
+    }, Json);
+
+    private async Task<OpportunityRecord> CommitAsync(TableEntity? original, OpportunityRecord updated, OpportunityHistoryEntry history, string key, string fingerprint, CancellationToken ct, string receiptPrefix = "command-")
     {
         ValidateKey(key);
         // The API version is allocated before committing so the current row and immutable
         // command receipt contain exactly the same accepted result. Azure's physical ETag
         // remains the transaction precondition, separate from this opaque API token.
         updated = updated with { ETag = NewVersion() };
-        var row = Write(original, updated);
+        var row = Write(original ?? new TableEntity(updated.Slug, CurrentRow), updated);
         var audit = new TableEntity(updated.Slug, history.Id)
         {
             ["Kind"] = "History", ["IsFeedback"] = history.Kind is "Feedback" or "FeedbackRetired",
@@ -187,7 +231,7 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
         WritePayload(audit, "Json", JsonSerializer.Serialize(history, Json));
         // A command result is immutable. The token returned by replay identifies the accepted version,
         // not necessarily today's version; consumers may refresh before rendering subsequent changes.
-        var command = new TableEntity(updated.Slug, "command-" + Hash(key))
+        var command = new TableEntity(updated.Slug, receiptPrefix + Hash(key))
         {
             ["Kind"] = "Command", ["Fingerprint"] = fingerprint,
         };
@@ -195,14 +239,15 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
         try
         {
             await client.SubmitTransactionAsync([
-                new TableTransactionAction(TableTransactionActionType.UpdateReplace, row, original.ETag),
+                original is null ? new TableTransactionAction(TableTransactionActionType.Add, row) :
+                    new TableTransactionAction(TableTransactionActionType.UpdateReplace, row, original.ETag),
                 new TableTransactionAction(TableTransactionActionType.Add, audit),
                 new TableTransactionAction(TableTransactionActionType.Add, command),
             ], ct).ConfigureAwait(false);
         }
-        catch (RequestFailedException ex) when (ex.Status is 409 or 412)
+        catch (RequestFailedException ex) when (ex.Status is 404 or 409 or 412)
         {
-            var replay = await ReplayAsync(updated.Slug, key, fingerprint, ct).ConfigureAwait(false);
+            var replay = await ReplayAsync(updated.Slug, key, fingerprint, ct, receiptPrefix).ConfigureAwait(false);
             if (replay is not null) return replay;
             throw new OpportunityConflictException("Opportunity changed. Refresh before retrying.", await GetAsync(updated.Slug, ct).ConfigureAwait(false));
         }
@@ -216,10 +261,7 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
         var original = await LoadAsync(slug, ct).ConfigureAwait(false);
         var current = Read(original);
         RequireETag(current, expectedETag);
-        SubmissionStatus? status = submissions.Count == 0 ? null
-            : submissions.Any(s => s.Status == SubmissionStatus.Accepted) ? SubmissionStatus.Accepted
-            : submissions.Any(s => s.Status is SubmissionStatus.Submitted or SubmissionStatus.InReview) ? SubmissionStatus.Submitted
-            : submissions.Any(s => s.Status == SubmissionStatus.Rejected) ? SubmissionStatus.Rejected : SubmissionStatus.Withdrawn;
+        var status = SubmissionEvidence(submissions);
         if (current.RecordedSubmissionStatus == status) return current;
         var now = clock.GetUtcNow();
         var key = "submission-" + Hash(expectedETag + ":" + status);
@@ -232,10 +274,10 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
         }, key, Hash(JsonSerializer.Serialize(submissions, Json)), ct).ConfigureAwait(false);
     }
 
-    private async Task<OpportunityRecord?> ReplayAsync(string slug, string key, string fingerprint, CancellationToken ct)
+    private async Task<OpportunityRecord?> ReplayAsync(string slug, string key, string fingerprint, CancellationToken ct, string receiptPrefix = "command-")
     {
         ValidateKey(key);
-        var response = await client.GetEntityIfExistsAsync<TableEntity>(slug, "command-" + Hash(key), cancellationToken: ct).ConfigureAwait(false);
+        var response = await client.GetEntityIfExistsAsync<TableEntity>(slug, receiptPrefix + Hash(key), cancellationToken: ct).ConfigureAwait(false);
         if (!response.HasValue) return null;
         if (response.Value!.GetString("Fingerprint") != fingerprint)
             throw new ArgumentException("Idempotency key has already been used for a different command.");
@@ -305,8 +347,12 @@ internal sealed class OpportunityRepository(TableClient client, TimeProvider clo
     {
         if (string.IsNullOrWhiteSpace(key) || key.Length > 200) throw new ArgumentException("An idempotency key of at most 200 characters is required.");
     }
-    private static string HistoryId(DateTimeOffset now, string key) => $"history-{now.UtcTicks:D19}-{Hash(key)}";
-    private static string NewVersion() => $"\"{Guid.NewGuid():N}\"";
-    private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    internal static SubmissionStatus? SubmissionEvidence(IReadOnlyList<SubmissionRecord> submissions) => submissions.Count == 0 ? null
+        : submissions.Any(s => s.Status == SubmissionStatus.Accepted) ? SubmissionStatus.Accepted
+        : submissions.Any(s => s.Status is SubmissionStatus.Submitted or SubmissionStatus.InReview) ? SubmissionStatus.Submitted
+        : submissions.Any(s => s.Status == SubmissionStatus.Rejected) ? SubmissionStatus.Rejected : SubmissionStatus.Withdrawn;
+    internal static string HistoryId(DateTimeOffset now, string key) => $"history-{now.UtcTicks:D19}-{Hash(key)}";
+    internal static string NewVersion() => $"\"{Guid.NewGuid():N}\"";
+    internal static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private static T Deserialize<T>(string json) => JsonSerializer.Deserialize<T>(json, Json) ?? throw new InvalidOperationException("Invalid opportunity payload.");
 }

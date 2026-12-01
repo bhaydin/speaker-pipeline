@@ -6,3 +6,6 @@
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 
 .panel label{display:grid;gap:6px;margin:12px 0;font-size:12px}.panel input,.panel select{border:1px solid var(--line);border-radius:6px;padding:9px;max-width:100%;min-width:0;color:var(--ink);background:white}.detail-dialog .notice{margin:0 0 16px}.detail-dialog .notice button{font-size:12px}
+
+.owner-plan { border: 0; padding: 0; margin: 0; min-width: 0; }
+.owner-plan input { border: 1px solid var(--line); border-radius: 6px; padding: 9px; max-width: 100%; }

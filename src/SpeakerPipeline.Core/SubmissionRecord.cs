@@ -25,4 +25,6 @@ public sealed record SubmissionRecord
     public DateTimeOffset? FollowUpNeededBy { get; init; }
     public string? Notes { get; init; }
     public int SchemaVersion { get; init; } = 1;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ETag { get; init; }
 }

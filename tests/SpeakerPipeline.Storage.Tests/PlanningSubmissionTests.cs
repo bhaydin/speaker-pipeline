@@ -1,0 +1,168 @@
+using Azure.Data.Tables;
+using Microsoft.Extensions.Logging.Abstractions;
+using SpeakerPipeline.Core;
+using SpeakerPipeline.Storage;
+
+namespace SpeakerPipeline.Storage.Tests;
+
+public sealed class PlanningSubmissionTests
+{
+    private sealed class FixedClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 15, 9, 0, 0, TimeSpan.Zero);
+    }
+
+    [MaintenanceAzuriteFact]
+    public async Task Interrupted_submission_resumes_and_multiple_talks_reconcile_with_owner_history()
+    {
+        var tables = new TableServiceClient(Environment.GetEnvironmentVariable("PIPELINE_AZURITE_CONNECTION_STRING"));
+        Assert.True(tables.Uri.IsLoopback);
+        var suffix = Guid.NewGuid().ToString("n");
+        var opportunities = tables.GetTableClient("O" + suffix);
+        var submissions = tables.GetTableClient("S" + suffix);
+        var talksTable = tables.GetTableClient("T" + suffix);
+        await Task.WhenAll(opportunities.CreateAsync(), submissions.CreateAsync(), talksTable.CreateAsync());
+        try
+        {
+            var clock = new FixedClock();
+            var board = new OpportunityRepository(opportunities, clock);
+            var talks = new TalkRepository(talksTable, NullLogger<TalkRepository>.Instance);
+            foreach (var slug in new[] { "rivers", "forests" })
+                await talks.UpsertAsync(new() { Slug = slug, CanonicalTitle = slug, Lane = Lane.AgentOps, CatalogTalkId = $"catalog-{slug}" });
+            var records = new SubmissionRepository(submissions, NullLogger<SubmissionRepository>.Instance);
+            var service = new PlanningSubmissionService(opportunities, submissions, board, records, talks, null, clock);
+            var interrupted = new PlanningSubmissionService(opportunities, submissions, board, new InterruptAfterSubmission(records),
+                talks, null, clock);
+            var edition = await board.UpsertFactsAsync(new() { Slug = "fictional-2027", Name = "Fictional Summit 2027",
+                Category = EventCategory.Monitor, Priority = Priority.Medium, EventType = EventType.Conference });
+            var request = new PlanningSubmissionRequest { IdempotencyKey = "first-submit", TalkSlug = "rivers", Status = SubmissionStatus.Submitted,
+                TalkTitleUsed = "Tending rivers", AbstractUsed = "The submitted abstract", SubmittedOnUtc = new(2026, 12, 2, 18, 30, 0, TimeSpan.Zero) };
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, request with { TalkSlug = "unknown" }, edition.ETag, "owner"));
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, request with { AbstractUsed = null }, edition.ETag, "owner"));
+            var tomorrow = clock.GetUtcNow().AddDays(1);
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, request with { SubmittedOnUtc = tomorrow }, edition.ETag, "owner"));
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, request with { DecisionReceivedUtc = tomorrow }, edition.ETag, "owner"));
+            Assert.Empty(await records.GetForEventAsync(edition.Slug));
+            await Assert.ThrowsAsync<IOException>(() => interrupted.RecordAsync(edition.Slug, request, edition.ETag, "owner"));
+            var written = Assert.Single(await records.GetForEventAsync(edition.Slug));
+            Assert.Equal("rivers-2026-12-02", written.SubmissionId);
+            Assert.Null((await board.GetAsync(edition.Slug))!.RecordedSubmissionStatus);
+            await board.ApplyActionAsync(edition.Slug, new() { Action = OpportunityAction.AppendNote, Note = "Owner edit", IdempotencyKey = "append" },
+                edition.ETag, "owner");
+            var next = request with { IdempotencyKey = "second-submit", TalkSlug = "catalog-forests", TalkTitleUsed = "Tending forests" };
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => service.RecordAsync(edition.Slug, next, edition.ETag, "owner"));
+            var first = await service.RecordAsync(edition.Slug, request, edition.ETag, "owner");
+            Assert.Equal(written.ETag, first.Submission.ETag);
+            Assert.Equal(SubmissionStatus.Submitted, first.Opportunity.RecordedSubmissionStatus);
+            Assert.Equal("Owner edit", first.Opportunity.UserNotes);
+
+            var second = await service.RecordAsync(edition.Slug, next, first.Opportunity.ETag, "owner");
+            Assert.Equal("forests", second.Submission.TalkSlug);
+            var outcome = new PlanningSubmissionRequest { IdempotencyKey = "forest-outcome", TalkSlug = "forests",
+                SubmissionId = second.Submission.SubmissionId, ExpectedSubmissionETag = second.Submission.ETag,
+                Status = SubmissionStatus.Accepted, DecisionReceivedUtc = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero) };
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, outcome with { DecisionReceivedUtc = tomorrow }, second.Opportunity.ETag, "owner"));
+            var accepted = await service.RecordAsync(edition.Slug, outcome, second.Opportunity.ETag, "owner");
+            Assert.Equal(SubmissionStatus.Accepted, accepted.Opportunity.RecordedSubmissionStatus);
+            Assert.Equal(second.Submission.AbstractUsed, accepted.Submission.AbstractUsed);
+            Assert.Equal(second.Submission.TalkTitleUsed, accepted.Submission.TalkTitleUsed);
+            Assert.Equal(second.Submission.SubmittedOnUtc, accepted.Submission.SubmittedOnUtc);
+            var staleOutcome = outcome with { IdempotencyKey = "old-version", Status = SubmissionStatus.Rejected };
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => service.RecordAsync(edition.Slug, staleOutcome, accepted.Opportunity.ETag, "owner"));
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, outcome, second.Opportunity.ETag, "different-owner"));
+            var duplicate = request with { SubmissionId = "another-id", IdempotencyKey = "duplicate-talk" };
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => service.RecordAsync(edition.Slug, duplicate, accepted.Opportunity.ETag, "owner"));
+            var replay = await service.RecordAsync(edition.Slug, request, edition.ETag, "owner");
+            Assert.Equal(first.Opportunity.ETag, replay.Opportunity.ETag);
+            Assert.Equal(accepted.Opportunity.ETag, (await board.GetAsync(edition.Slug))!.ETag);
+            Assert.Equal(2, (await records.GetForEventAsync(edition.Slug)).Count);
+            Assert.Equal(3, (await board.GetHistoryAsync(edition.Slug)).Count(e => e.Kind == "Submission" && e.Actor == "owner"));
+
+            var racing = new PlanningSubmissionService(opportunities, submissions, board, new ChangeDuringPrepare(records), talks, null, clock);
+            var race = staleOutcome with { ExpectedSubmissionETag = accepted.Submission.ETag, IdempotencyKey = "concurrent-update" };
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => racing.RecordAsync(edition.Slug, race, accepted.Opportunity.ETag, "owner"));
+            var latest = await records.GetAsync(edition.Slug, accepted.Submission.SubmissionId);
+            Assert.Equal(SubmissionStatus.InReview, latest!.Status);
+            var corrected = await service.RecordAsync(edition.Slug, race with { IdempotencyKey = "corrected-update", ExpectedSubmissionETag = latest.ETag },
+                accepted.Opportunity.ETag, "owner");
+            Assert.Equal(SubmissionStatus.Rejected, corrected.Submission.Status);
+            Assert.Equal(SubmissionStatus.Submitted, corrected.Opportunity.RecordedSubmissionStatus); // the first talk is still in flight
+        }
+        finally { await Task.WhenAll(submissions.DeleteAsync(), opportunities.DeleteAsync(), talksTable.DeleteAsync()); }
+    }
+
+    [MaintenanceAzuriteFact]
+    public async Task Interrupted_command_cannot_claim_a_later_legacy_edit_even_when_an_old_writer_retains_its_marker()
+    {
+        var tables = new TableServiceClient(Environment.GetEnvironmentVariable("PIPELINE_AZURITE_CONNECTION_STRING"));
+        Assert.True(tables.Uri.IsLoopback);
+        var suffix = Guid.NewGuid().ToString("n");
+        var opportunities = tables.GetTableClient("O" + suffix);
+        var submissions = tables.GetTableClient("S" + suffix);
+        var talkTable = tables.GetTableClient("T" + suffix);
+        await Task.WhenAll(opportunities.CreateAsync(), submissions.CreateAsync(), talkTable.CreateAsync());
+        try
+        {
+            var clock = new FixedClock();
+            var board = new OpportunityRepository(opportunities, clock);
+            var talks = new TalkRepository(talkTable, NullLogger<TalkRepository>.Instance);
+            var records = new SubmissionRepository(submissions, NullLogger<SubmissionRepository>.Instance);
+            var service = new PlanningSubmissionService(opportunities, submissions, board, records, talks, null, clock);
+            var interrupted = new PlanningSubmissionService(opportunities, submissions, board, new InterruptAfterSubmission(records), talks, null, clock);
+            await talks.UpsertAsync(new() { Slug = "rivers", CanonicalTitle = "Rivers", Lane = Lane.AgentOps });
+            foreach (var oldWriter in new[] { false, true })
+            {
+                var edition = await board.UpsertFactsAsync(new() { Slug = oldWriter ? "older-writer" : "legacy-api", Name = "Fictional Summit",
+                    Category = EventCategory.Monitor, Priority = Priority.Medium, EventType = EventType.Conference });
+                var request = new PlanningSubmissionRequest { IdempotencyKey = "pending-submit", TalkSlug = "rivers", Status = SubmissionStatus.Accepted,
+                    TalkTitleUsed = "Rivers", AbstractUsed = "Rivers in winter", SubmittedOnUtc = clock.GetUtcNow().AddHours(5),
+                    DecisionReceivedUtc = clock.GetUtcNow().UtcDateTime.Date };
+                await Assert.ThrowsAsync<IOException>(() => interrupted.RecordAsync(edition.Slug, request, edition.ETag, "owner"));
+                var original = Assert.Single(await records.GetForEventAsync(edition.Slug));
+                if (oldWriter)
+                {
+                    var changes = new TableEntity(edition.Slug, original.SubmissionId) { ["AbstractUsed"] = "Newly corrected abstract" };
+                    await submissions.UpdateEntityAsync(changes, new Azure.ETag(original.ETag!), TableUpdateMode.Merge);
+                }
+                else
+                {
+                    await records.UpsertAsync(original with { Status = SubmissionStatus.Rejected });
+                }
+                var actual = (await submissions.GetEntityAsync<TableEntity>(edition.Slug, original.SubmissionId)).Value;
+                Assert.Equal(oldWriter, !string.IsNullOrEmpty(actual.GetString("AppliedPlanningSubmission")));
+                await Assert.ThrowsAsync<OpportunityConflictException>(() => service.RecordAsync(edition.Slug, request, edition.ETag, "owner"));
+                await Assert.ThrowsAsync<OpportunityConflictException>(() => service.RecordAsync(edition.Slug, request, edition.ETag, "owner"));
+                Assert.DoesNotContain(await board.GetHistoryAsync(edition.Slug), e => e.Kind == "Submission");
+                var latest = await records.GetAsync(edition.Slug, original.SubmissionId);
+                Assert.Equal(oldWriter ? "Newly corrected abstract" : "Rivers in winter", latest!.AbstractUsed);
+                Assert.Equal(oldWriter ? SubmissionStatus.Accepted : SubmissionStatus.Rejected, latest.Status);
+                Assert.Null((await board.GetAsync(edition.Slug))!.RecordedSubmissionStatus);
+            }
+        }
+        finally { await Task.WhenAll(submissions.DeleteAsync(), opportunities.DeleteAsync(), talkTable.DeleteAsync()); }
+    }
+
+    // Simulate a worker interruption after writing the factual row, before it reconciles the board.
+    private sealed class InterruptAfterSubmission(ISubmissionRepository inner) : ISubmissionRepository
+    {
+        public Task<SubmissionRecord?> GetAsync(string slug, string id, CancellationToken ct = default) => inner.GetAsync(slug, id, ct);
+        public Task UpsertAsync(SubmissionRecord record, CancellationToken ct = default) => throw new NotSupportedException();
+        public async Task<IReadOnlyList<SubmissionRecord>> GetForEventAsync(string slug, CancellationToken ct = default)
+        {
+            var rows = await inner.GetForEventAsync(slug, ct);
+            return rows.Count > 0 ? throw new IOException("Simulated interruption") : rows;
+        }
+    }
+
+    private sealed class ChangeDuringPrepare(ISubmissionRepository inner) : ISubmissionRepository
+    {
+        public async Task<SubmissionRecord?> GetAsync(string slug, string id, CancellationToken ct = default)
+        {
+            var original = await inner.GetAsync(slug, id, ct);
+            if (original is not null) await inner.UpsertAsync(original with { Status = SubmissionStatus.InReview }, ct);
+            return original;
+        }
+        public Task UpsertAsync(SubmissionRecord record, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<SubmissionRecord>> GetForEventAsync(string slug, CancellationToken ct = default) => inner.GetForEventAsync(slug, ct);
+    }
+}

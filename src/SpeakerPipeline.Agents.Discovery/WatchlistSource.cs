@@ -30,21 +30,14 @@ public sealed partial class WatchlistSource(
 
             try
             {
-                using var resp = await http.GetAsync(target.Url, ct);
-                if (resp.StatusCode != HttpStatusCode.OK)
-                {
-                    diagnostics?.Add("watchlist", $"http_{(int)resp.StatusCode}");
-                    logger.LogWarning("Discovery source degraded: {Url} returned {Status}", target.Url, (int)resp.StatusCode);
-                    continue;
-                }
-
-                var html = await resp.Content.ReadAsStringAsync(ct);
-                candidates.Add(DiscoveryCandidate.ForPage(new SourcePage(target.Url, target.Source, Normalize(html))));
+                var (url, html) = await PublicEventPage.FetchAsync(http, new Uri(target.Url), ct);
+                candidates.Add(DiscoveryCandidate.ForPage(new SourcePage(url.AbsoluteUri, target.Source, Normalize(html))));
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                diagnostics?.Add("watchlist", "fetch_failed");
-                logger.LogWarning(ex, "Discovery source degraded: {Url} failed to fetch", target.Url);
+                var code = ex is HttpRequestException { StatusCode: { } status } ? $"http_{(int)status}" : "fetch_failed";
+                diagnostics?.Add("watchlist", code);
+                logger.LogWarning("Discovery watchlist page unavailable ({Code}).", code);
             }
         }
 

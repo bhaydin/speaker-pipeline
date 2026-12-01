@@ -43,6 +43,7 @@ public sealed partial class DiscoveryAgent
     private readonly DiscoveryOptions _options;
     private readonly SearchOptions _searchOptions;
     private readonly DiscoveryDiagnostics _diagnostics;
+    private readonly TrackedCfpRechecks? _rechecks;
 
     public DiscoveryAgent(
         IChatClient chat,
@@ -50,7 +51,7 @@ public sealed partial class DiscoveryAgent
         IEnumerable<ISourceAdapter> sources,
         IOptions<DiscoveryOptions> options,
         IOptions<SearchOptions> searchOptions,
-        ILogger<DiscoveryAgent> logger, DiscoveryDiagnostics? diagnostics = null)
+        ILogger<DiscoveryAgent> logger, DiscoveryDiagnostics? diagnostics = null, TrackedCfpRechecks? rechecks = null)
     {
         _chat = chat;
         _api = api;
@@ -59,6 +60,7 @@ public sealed partial class DiscoveryAgent
         _searchOptions = searchOptions.Value;
         _logger = logger;
         _diagnostics = diagnostics ?? new DiscoveryDiagnostics();
+        _rechecks = rechecks;
     }
 
     public async Task<DiscoveryRunReport> RunAsync(CancellationToken ct = default)
@@ -75,13 +77,28 @@ public sealed partial class DiscoveryAgent
             coverage[source.GetType().Name] = fetched.Count;
             candidates.AddRange(fetched);
         }
-        if (candidates.Count == 0) _diagnostics.Add("discovery", "zero_candidates");
-
-        var existing = (await _api.GetEventsAsync(ct: ct))
-            .ToDictionary(e => e.Slug, StringComparer.OrdinalIgnoreCase);
-
         var decidedBy = $"{_options.AgentName}-{_options.AgentVersion}";
         var now = DateTimeOffset.UtcNow;
+        IReadOnlyList<EventRecord>? inventory = null;
+        if (_rechecks is not null && _options.MaxCfpRechecksPerRun > 0 && _options.MaxTargetsPerRun > 0)
+        {
+            try
+            {
+                var board = await _rechecks.ReadAsync(ct);
+                inventory = board.Select(OpportunityMapping.Project).ToArray();
+                var targets = await _rechecks.FetchAsync(board, candidates.Where(c => c.Page is not null).Select(c => c.Url), now,
+                    Math.Min(_options.MaxCfpRechecksPerRun, _options.MaxTargetsPerRun), _diagnostics, ct);
+                coverage[nameof(TrackedCfpRechecks)] = targets.Count;
+                candidates.InsertRange(0, targets);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.ServiceUnavailable)
+            {
+                // The legacy-only API has no opportunity inventory.
+                _diagnostics.Add("cfp-recheck", "inventory_unavailable");
+            }
+        }
+        var existing = (inventory ?? await _api.GetEventsAsync(ct: ct)).ToDictionary(e => e.Slug, StringComparer.OrdinalIgnoreCase);
+        if (candidates.Count == 0) _diagnostics.Add("discovery", "zero_candidates");
 
         var changed = new List<DiscoveryResult>();
         var quarantined = new List<DiscoveryResult>();
@@ -90,6 +107,7 @@ public sealed partial class DiscoveryAgent
         long inputTokens = 0, outputTokens = 0;
         var usageComplete = true;
         int extractedCount = 0, passedFloor = 0;
+        int pageCalls = 0;
 
         void Drop(string reason) => dropped[reason] = dropped.GetValueOrDefault(reason) + 1;
 
@@ -106,6 +124,12 @@ public sealed partial class DiscoveryAgent
             }
             else if (candidate is { Extracted: null, Page: { } page })
             {
+                if (pageCalls >= _options.MaxTargetsPerRun)
+                {
+                    Drop("extraction_budget");
+                    continue;
+                }
+                pageCalls++;
                 try
                 {
                     var (e, inTok, outTok, knownUsage) = await ExtractAsync(page, ct);
@@ -117,7 +141,7 @@ public sealed partial class DiscoveryAgent
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     usageComplete = false;
-                    _logger.LogWarning(ex, "Discovery: extraction failed for {Url}", candidate.Url);
+                    _logger.LogWarning("Discovery: extraction from {Source} failed ({Failure}).", candidate.Source, ex.GetType().Name);
                     Drop("extract_failed");
                     _diagnostics.Add("extraction", "extract_failed");
                     continue;
@@ -126,8 +150,8 @@ public sealed partial class DiscoveryAgent
             else
             {
                 _logger.LogWarning(
-                    "Discovery: dropped invalid candidate for {Url} (hasPage={HasPage}, hasExtracted={HasExtracted})",
-                    candidate.Url,
+                    "Discovery: dropped invalid candidate from {Source} (hasPage={HasPage}, hasExtracted={HasExtracted})",
+                    candidate.Source,
                     candidate.Page is not null,
                     candidate.Extracted is not null);
                 Drop("invalid_candidate");
@@ -142,10 +166,29 @@ public sealed partial class DiscoveryAgent
             }
             extractedCount++;
 
-            var slug = Slugify(extracted.EventName);
-            existing.TryGetValue(slug, out var current);
+            var edition = EditionResolver.Resolve(extracted.Edition(candidate.Url), existing.Values);
+            if (edition.Kind == EditionMatchKind.NeedsReview)
+            {
+                Drop("edition_needs_review");
+                _diagnostics.Add("discovery", "edition_needs_review");
+                continue;
+            }
+            var slug = edition.Slug!;
+            var current = edition.Candidates.SingleOrDefault();
 
             var floor = candidate.Page?.MinConfidence ?? MinConfidence;
+            if (candidate.Recheck is { } target)
+            {
+                var observed = ObserveCfp(extracted, candidate.Page, now);
+                if (observed?.IsOrganizerSource != true || extracted.Confidence < floor ||
+                    !existing.TryGetValue(target.Slug, out var sourceRow) ||
+                    (target.RevisitYear is null ? current?.Slug != target.Slug :
+                        !IsTargetEdition(sourceRow, extracted, target.RevisitYear.Value)))
+                {
+                    Drop("recheck_unconfirmed");
+                    continue;
+                }
+            }
             if (extracted.Confidence < floor)
             {
                 // Quarantine tier: hold genuinely-new candidates in the band just
@@ -155,15 +198,15 @@ public sealed partial class DiscoveryAgent
                 {
                     var (qUpsert, qSummary, _) = Reconcile(
                         null, extracted, slug, candidate.Source, now, decidedBy, candidate.DiscoveredVia,
-                        newCategory: EventCategory.Quarantine);
+                        newCategory: EventCategory.Quarantine, page: candidate.Page, sourceUrl: candidate.Url);
                     if (qUpsert is null)
                     {
                         Drop(ClassifyDrop(qSummary));
                         continue;
                     }
-                    if (await TryUpsertAsync(qUpsert, slug, ct))
+                    if (await TryUpsertAsync(qUpsert, slug, ct) is { } saved)
                     {
-                        existing[slug] = qUpsert;
+                        existing[slug] = saved;
                         quarantined.Add(new DiscoveryResult(
                             slug, extracted.EventName, IsNew: true,
                             $"quarantined (confidence {extracted.Confidence} < floor {floor})"));
@@ -173,23 +216,36 @@ public sealed partial class DiscoveryAgent
                     continue;
                 }
 
-                _logger.LogInformation("Discovery: dropped {Url} (confidence={Confidence} < floor={Floor})",
-                    candidate.Url, extracted.Confidence, floor);
+                _logger.LogInformation("Discovery: dropped candidate from {Source} (confidence={Confidence} < floor={Floor})",
+                    candidate.Source, extracted.Confidence, floor);
                 Drop("low_confidence");
                 continue;
             }
             passedFloor++;
 
-            var (upsert, summary, isNew) = Reconcile(current, extracted, slug, candidate.Source, now, decidedBy, candidate.DiscoveredVia);
+            var (upsert, summary, isNew) = Reconcile(current, extracted, slug, candidate.Source, now, decidedBy,
+                candidate.DiscoveredVia, page: candidate.Page, sourceUrl: candidate.Url);
+            if (upsert is not null && current is not null && candidate.Recheck is not null)
+            {
+                // A targeted availability check has no authority to update unrelated event facts.
+                upsert = current with
+                {
+                    CfpStatus = upsert.CfpStatus, CfpDeadline = upsert.CfpDeadline, CfpEvidence = upsert.CfpEvidence,
+                    LastVerifiedUtc = upsert.LastVerifiedUtc,
+                };
+                if (upsert.CfpStatus == current.CfpStatus && upsert.CfpDeadline == current.CfpDeadline &&
+                    upsert.CfpEvidence == current.CfpEvidence) upsert = null;
+                summary = upsert is null ? "no change" : "Organizer CFP rechecked";
+            }
             if (upsert is null)
             {
                 Drop(ClassifyDrop(summary));
                 continue;
             }
 
-            if (await TryUpsertAsync(upsert, slug, ct))
+            if (await TryUpsertAsync(upsert, slug, ct) is { } updated)
             {
-                existing[slug] = upsert;
+                existing[slug] = updated;
                 changed.Add(new DiscoveryResult(slug, extracted.EventName, isNew, summary));
                 _logger.LogInformation("Discovery: {Verb} {Slug} ({Summary})", isNew ? "new" : "updated", slug, summary);
             }
@@ -222,6 +278,12 @@ public sealed partial class DiscoveryAgent
         return new DiscoveryRunReport(changed, quarantined, funnel, _diagnostics.Snapshot(), coverage);
     }
 
+    private static bool IsTargetEdition(EventRecord source, ExtractedEvent extracted, int targetYear)
+    {
+        var observedEdition = source with { Name = extracted.EventName, EventDateStart = extracted.EventStartDate, EditionNameAliases = null };
+        return EditionResolver.EditionYear(observedEdition) == targetYear && EditionResolver.SameSeries(source, observedEdition);
+    }
+
     /// <summary>Maps a null-upsert reconcile summary to a stable funnel drop code.</summary>
     internal static string ClassifyDrop(string summary)
     {
@@ -246,18 +308,17 @@ public sealed partial class DiscoveryAgent
         return Math.Min(nonBlank, _searchOptions.MaxQueriesPerRun);
     }
 
-    private async Task<bool> TryUpsertAsync(EventRecord upsert, string slug, CancellationToken ct)
+    private async Task<EventRecord?> TryUpsertAsync(EventRecord upsert, string slug, CancellationToken ct)
     {
         try
         {
-            await _api.UpsertEventAsync(upsert, ct);
-            return true;
+            return await _api.UpsertEventAsync(upsert, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Discovery: failed to upsert {Slug}", slug);
             _diagnostics.Add("storage", "write_failed");
-            return false;
+            return null;
         }
     }
 
@@ -336,8 +397,11 @@ public sealed partial class DiscoveryAgent
     /// </summary>
     internal static (EventRecord? Upsert, string ChangeSummary, bool IsNew) Reconcile(
         EventRecord? existing, ExtractedEvent extracted, string slug, SourceSeenOn source, DateTimeOffset now, string decidedBy,
-        string? discoveredVia = null, EventCategory newCategory = EventCategory.Monitor)
+        string? discoveredVia = null, EventCategory newCategory = EventCategory.Monitor,
+        SourcePage? page = null, string? sourceUrl = null)
     {
+        var pageKey = EditionResolver.PageKey(sourceUrl ?? page?.Url);
+        var observed = ObserveCfp(extracted, page, now);
         if (existing is null)
         {
             // A newly-discovered CFP that is already closed isn't worth tracking when it came from search —
@@ -364,6 +428,8 @@ public sealed partial class DiscoveryAgent
                 CfpDeadline = extracted.CfpDeadline,
                 CfpUrl = extracted.CfpUrl,
                 CfpStatus = extracted.CfpStatus,
+                CfpEvidence = observed,
+                EditionSourceUrls = pageKey is null ? null : [pageKey],
                 EventUrl = extracted.EventUrl,
                 Location = extracted.Location,
                 Format = extracted.Format,
@@ -384,11 +450,35 @@ public sealed partial class DiscoveryAgent
         // Only NEW information that differs counts as a change — a null/Unknown
         // extraction means "no fresh signal", so it never overwrites known data.
         var changes = new List<string>();
-        if (extracted.CfpStatus != CfpStatus.Unknown && existing.CfpStatus != extracted.CfpStatus)
+        var status = extracted.CfpStatus != CfpStatus.Unknown ? extracted.CfpStatus : existing.CfpStatus;
+        var deadline = extracted.CfpDeadline ?? existing.CfpDeadline;
+        var evidence = observed ?? existing.CfpEvidence;
+        if (observed is { IsOrganizerSource: true } latest && existing.CfpEvidence is { IsOrganizerSource: true } previous)
         {
-            changes.Add($"CfpStatus {existing.CfpStatus?.ToString() ?? "null"}->{extracted.CfpStatus}");
+            var other = latest.SourceUrl == previous.SourceUrl ? previous.Conflict : new CfpConflictingSource(
+                previous.SourceUrl, previous.CheckedAtUtc, previous.Status, previous.Deadline, previous.DeadlinePrecision, previous.DeadlineText);
+            if (other is not null && now - other.CheckedAtUtc <= CfpAvailability.MaxEvidenceAge &&
+                (other.Status != latest.Status || other.Deadline.HasValue && latest.Deadline.HasValue && other.Deadline != latest.Deadline))
+            {
+                status = CfpStatus.RevalidateLive;
+                evidence = latest with { Conflict = other };
+            }
         }
-        if (extracted.CfpDeadline is not null && existing.CfpDeadline != extracted.CfpDeadline)
+        if (existing.CfpEvidence is { IsOrganizerSource: true } official && observed?.IsOrganizerSource != true)
+        {
+            evidence = official;
+            if ((extracted.CfpStatus != CfpStatus.Unknown && extracted.CfpStatus != official.Status) ||
+                (extracted.CfpDeadline.HasValue && official.Deadline.HasValue && official.Deadline != extracted.CfpDeadline))
+                status = CfpStatus.RevalidateLive;
+            else status = existing.CfpStatus;
+            deadline = existing.CfpDeadline;
+        }
+        if (observed is { IsOrganizerSource: true, DeadlinePrecision: CfpDeadlinePrecision.Rolling }) deadline = null;
+        if (status != existing.CfpStatus)
+        {
+            changes.Add($"CfpStatus {existing.CfpStatus?.ToString() ?? "null"}->{status}");
+        }
+        if (existing.CfpDeadline != deadline)
         {
             changes.Add("CfpDeadline");
         }
@@ -404,25 +494,56 @@ public sealed partial class DiscoveryAgent
         {
             changes.Add("CfpUrl");
         }
+        if (extracted.EventStartDate is { } start && existing.EventDateStart != start) changes.Add("EventDateStart");
+        if (extracted.EventEndDate is { } end && existing.EventDateEnd != end) changes.Add("EventDateEnd");
+        if (extracted.EventUrl is not null && existing.EventUrl is null) changes.Add("EventUrl");
+        bool addSource = pageKey is not null && !(existing.EditionSourceUrls ?? []).Contains(pageKey, StringComparer.Ordinal);
+        bool addAlias = !string.Equals(existing.Name, extracted.EventName, StringComparison.OrdinalIgnoreCase)
+            && !(existing.EditionNameAliases ?? []).Contains(extracted.EventName, StringComparer.OrdinalIgnoreCase);
+        if (addSource || addAlias) changes.Add("Edition identity");
+        var refresh = evidence != existing.CfpEvidence && evidence is not null &&
+            (existing.CfpEvidence is null || evidence with { CheckedAtUtc = existing.CfpEvidence.CheckedAtUtc } != existing.CfpEvidence ||
+                evidence.CheckedAtUtc.UtcDateTime.Date != existing.CfpEvidence.CheckedAtUtc.UtcDateTime.Date);
 
-        if (changes.Count == 0)
+        if (changes.Count == 0 && !refresh)
         {
             return (null, "no change", false);
         }
 
-        var summary = string.Join("; ", changes);
+        var summary = changes.Count == 0 ? "CFP evidence verified" : string.Join("; ", changes);
         var updated = existing with
         {
-            CfpStatus = extracted.CfpStatus != CfpStatus.Unknown ? extracted.CfpStatus : existing.CfpStatus,
-            CfpDeadline = extracted.CfpDeadline ?? existing.CfpDeadline,
+            CfpStatus = status,
+            CfpDeadline = deadline,
+            CfpEvidence = refresh ? evidence : existing.CfpEvidence,
+            EventDateStart = extracted.EventStartDate ?? existing.EventDateStart,
+            EventDateEnd = extracted.EventEndDate ?? existing.EventDateEnd,
+            EventUrl = existing.EventUrl ?? extracted.EventUrl,
+            EditionSourceUrls = addSource ? [.. existing.EditionSourceUrls ?? [], pageKey!] : existing.EditionSourceUrls,
+            EditionNameAliases = addAlias ? [.. existing.EditionNameAliases ?? [], extracted.EventName] : existing.EditionNameAliases,
             Location = extracted.Location ?? existing.Location,
             Format = extracted.Format ?? existing.Format,
             CfpUrl = extracted.CfpUrl ?? existing.CfpUrl,
             LastVerifiedUtc = now,
             DiscoveredByAgent = existing.DiscoveredByAgent ?? decidedBy,
-            StatusDetail = $"Updated by discovery: {summary}",
+            StatusDetail = changes.Count == 0 ? existing.StatusDetail : $"Updated by discovery: {summary}",
         };
         return (updated, summary, false);
+    }
+
+    private static CfpEvidenceRecord? ObserveCfp(ExtractedEvent extracted, SourcePage? page, DateTimeOffset now)
+    {
+        if (page is null || extracted.CfpStatus == CfpStatus.Unknown || EditionResolver.PageKey(page.Url) is not { } url ||
+            string.IsNullOrWhiteSpace(extracted.CfpEvidenceText) || !page.Content.Contains(extracted.CfpEvidenceText,
+                StringComparison.OrdinalIgnoreCase)) return null;
+        var host = new Uri(url).IdnHost;
+        var official = extracted.IsOrganizerPage && (UrlCanonicalizer.IsSessionize(url) ||
+            new[] { extracted.CfpUrl, extracted.EventUrl }.Any(link =>
+                Uri.TryCreate(link, UriKind.Absolute, out var uri) && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase)));
+        var text = extracted.DeadlineText?.Trim();
+        if (text is not { Length: > 0 and <= 400 } || !page.Content.Contains(text, StringComparison.OrdinalIgnoreCase)) text = null;
+        var precision = text is null ? CfpDeadlinePrecision.Unknown : extracted.DeadlinePrecision;
+        return new(url, now, extracted.CfpStatus, extracted.CfpDeadline, precision, text, official);
     }
 
     /// <summary>Kebab-cases an event name into a stable slug (the tracker's row key).</summary>
