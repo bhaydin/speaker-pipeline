@@ -152,6 +152,46 @@ test("owner linking uses account selection and PKCE, seals grants, and retries a
   assert.equal(requests.length, 5);
 });
 
+test("an edition pass retries with its stated reason while Drop and demotions retain their reason codes", async t => {
+  const { signIn, rpc } = setup();
+  const writes = [];
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    const url = new URL(uri);
+    if (url.hostname === "login.microsoftonline.com") return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+    if (url.pathname.endsWith("/session")) return Response.json({ connected: true });
+    assert.equal(url.pathname, "/v1/planning/opportunities/sample-2028/actions");
+    assert.equal(init.method, "POST");
+    writes.push({ body: JSON.parse(init.body), headers: init.headers });
+    return Response.json({ saved: true });
+  });
+  assert.equal((await signIn()).status, 303);
+  const update = async fields => (await (await rpc("tools/call", { name: "update_backlog",
+    arguments: { slug: "sample-2028", etag: '"one"', ...fields } })).json()).result;
+  const decline = { action: "DeclineEdition", reasonCode: "WrongAudience" };
+  for (const args of [decline, { ...decline, note: "  " }]) {
+    const result = await update(args);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /reason.*note/);
+  }
+  assert.equal(writes.length, 0);
+  const note = "This edition focuses on research.";
+  assert.equal((await update({ ...decline, note })).isError, false);
+  assert.equal((await update({ action: "DeclineEdition", note })).isError, false);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  const { body, headers } = writes[0];
+  assert.equal(headers["If-Match"], '"one"');
+  assert.ok(headers["Idempotency-Key"]);
+  assert.deepEqual(body, { action: "DeclineEdition", note, idempotencyKey: headers["Idempotency-Key"] });
+
+  for (const fields of [{ action: "Drop", reasonCode: "WrongAudience" }, { action: "SetStatus", status: "Monitor", reasonCode: "BadTiming" }]) {
+    assert.equal((await update(fields)).isError, false);
+    const write = writes.at(-1);
+    assert.deepEqual(write.body, { ...fields, idempotencyKey: write.headers["Idempotency-Key"] });
+    assert.notEqual(write.headers["Idempotency-Key"], headers["Idempotency-Key"]);
+  }
+});
+
 test("callback failures identify their stage and never return or log upstream data", async t => {
   const stages = ["reading the saved sign-in request", "claiming the sign-in request", "exchanging the Microsoft sign-in code",
     "checking the dashboard owner account", "saving the verified connection"];
