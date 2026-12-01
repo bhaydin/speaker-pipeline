@@ -1,14 +1,16 @@
 # Speaker Pipeline — Go-Forward Plan (v2)
 
-_Current priority updated 2026-11-30. The July audit and phases below record the earlier delivery sequence. The architecture and constraints in [BUILD_PLAN.md](BUILD_PLAN.md) still apply._
+_Release status updated 2026-12-01. The July audit and phases below record the earlier delivery sequence. The architecture and constraints in [BUILD_PLAN.md](BUILD_PLAN.md) still apply._
 
-## Current priority — Speaker Pipeline in ChatGPT
+## Released — Speaker Pipeline in ChatGPT
 
-Deliver a private Speaker Pipeline plugin for ordinary ChatGPT conversations and the **Conference Planning** project. The first release covers the read and write workflows below and brings the existing inventory into the live pipeline for day-to-day use.
+The private Speaker Pipeline plugin is available in ordinary ChatGPT conversations and the **Conference Planning** project. The first release supports the read and write workflows below using the live inventory.
 
 The private Site plugin is deployed in Personal Pro and connects to the Azure pipeline using the Microsoft dashboard owner's identity. The owner verified typed requests in Conference Planning and confirmed that dictation and Voice Live work with Speaker Pipeline. A live plugin lookup and an edition decline were verified against the API, including the saved reason and a single history entry. [Connection and release runbook](chatgpt-planning.md)
 
-The historical inventory has been imported. The frozen production comparison verified every reviewed edition, all nine data tables and zero further changes on a repeat preview. The owner can now use the reconciled inventory in ChatGPT. A separate check in an ordinary chat and confirmation that the Conference Planning project instructions have been saved remain open.
+The historical inventory has been imported. The frozen production comparison verified every reviewed edition, all nine data tables and zero further changes on a repeat preview.
+
+On December 1, 2026, the owner confirmed that an ordinary ChatGPT chat could look up an open CFP and save a backlog change. The owner also confirmed that the updated instructions were saved in the Conference Planning project. This completes first-release acceptance.
 
 ### First-release workflows
 
