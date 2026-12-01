@@ -147,7 +147,7 @@ public sealed class InventoryPreviewTests
     {
         var checkedUtc = DateTimeOffset.Parse("2027-11-30T15:00:00Z");
         var date = new DateOnly(2028, 4, 16);
-        var dates = new InventoryEditionDates("https://organizer.example/program", checkedUtc, date, date.AddDays(4), "In person April 16, online April 20.");
+        var dates = new InventoryEditionDates("https://organizer.example/program", checkedUtc, date, date.AddDays(4), "Five consecutive program days.");
         var cfp = new CfpEvidenceRecord("https://organizer.example/call", checkedUtc, CfpStatus.Closed, checkedUtc.AddDays(-7), CfpDeadlinePrecision.ZonedTime, "Closed at 15:00 UTC", true);
         var prior = Live("oak-2028", "Oak 2028") with { UserStatus = OpportunityStatus.Drafting, PlacementSource = PlacementSource.User,
             OwnerPriority = 1, UserNotes = "owner note", ProposedTalkAngle = "owner angle", OwnerNextAction = "owner follow-up",
@@ -171,6 +171,32 @@ public sealed class InventoryPreviewTests
         Assert.Throws<ArgumentException>(() => Preview(decision with { Action = "match" }));
         Assert.Throws<ArgumentException>(() => Preview(decision with { EditionDates = dates with { End = date.AddDays(-1) } }));
         Assert.Throws<ArgumentException>(() => Preview(decision with { VerifiedCfp = null, SubmissionUrl = "https://unverified.example/apply" }));
+        var separated = decision with { EditionDates = null, Reason = "April 16 in person and April 20 online. Source https://organizer.example/program" };
+        var separatedChange = Assert.Single(Preview(separated).Plan.Changes);
+        var separateDays = separatedChange.Project(prior).Event;
+        Assert.Null(separateDays.EventDateStart);
+        Assert.Null(separateDays.EventDateEnd);
+        Assert.Contains("April 16 in person and April 20 online", separatedChange.Evidence);
+        var middle = date.AddDays(2).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var blackout = new BlackoutRecord { BlackoutId = "between-dates", StartDate = middle, EndDate = middle, Hardness = BlackoutHardness.Hard, Reason = "Unavailable" };
+        Assert.False(Agents.TrackerMaintenance.ConflictEvaluator.Evaluate(separateDays, [blackout], [], 0, 1).Family);
+
+        var imported = new MaintenanceEntity { PartitionKey = prior.Slug, RowKey = "history-inventory-original", ETag = "fixture",
+            Properties = new() { ["SourceFingerprint"] = new(MaintenanceValueType.String, change.SourceFingerprint) } };
+        var snapshot = new MaintenanceSnapshot { SnapshotId = "fixture", Checksum = "fixture", Target = new() { TableEndpoint = "fixture" },
+            Tables = new() { ["Opportunities"] = [imported] } };
+        var progressed = corrected with { UserStatus = OpportunityStatus.Accepted, ETag = "later-version" };
+        records[prior.Slug] = progressed;
+        InventoryPreview Repeat(InventorySelection d) => InventoryPreview.Build(Origin, book, records, new(book.Hash, [d]), snapshot);
+        Assert.Single(Repeat(decision).Plan.Changes);
+        imported.Properties["OrganizerFactsFingerprint"] = new(MaintenanceValueType.String,
+            InventoryChange.OrganizerFactsFingerprint(cfp, dates, null)!);
+        Assert.Empty(Repeat(decision).Plan.Changes);
+        var later = cfp with { CheckedAtUtc = checkedUtc.AddDays(1), Deadline = checkedUtc.AddDays(2), Status = CfpStatus.Open };
+        var refreshed = Assert.Single(Repeat(decision with { VerifiedCfp = later }).Plan.Changes).Project(progressed);
+        Assert.Equal(later, refreshed.Event.CfpEvidence);
+        Assert.Equal(progressed, refreshed with { Event = progressed.Event });
+        Assert.Throws<ArgumentException>(() => Repeat(decision with { Slug = "unrelated-edition" }));
     }
 
     private static PlanningRow Row(string sheet, int num, string name) => new(sheet, num, name, 3, null, "unknown", null, null, "angle", "reason", null, null);

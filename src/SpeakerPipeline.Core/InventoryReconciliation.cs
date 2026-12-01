@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace SpeakerPipeline.Core;
 
-/// <summary>Organizer-published local calendar dates. Detail preserves breaks between program days.</summary>
+/// <summary>A single organizer-published continuous span of local program dates.</summary>
 public sealed record InventoryEditionDates(string SourceUrl, DateTimeOffset CheckedAtUtc, DateOnly Start, DateOnly End, string Detail);
 
 /// <summary>A reviewed historical workbook row. Fields with no recorded value preserve live values.</summary>
@@ -15,6 +15,9 @@ public sealed record InventoryChange(
     string? SourceName = null, string? SourceUrl = null, bool Closed = false, CfpEvidenceRecord? VerifiedCfp = null, bool ReplaceDeclineReason = false,
     InventoryEditionDates? EditionDates = null, string? SubmissionUrl = null)
 {
+    public static string? OrganizerFactsFingerprint(CfpEvidenceRecord? cfp, InventoryEditionDates? dates, string? submissionUrl) =>
+        cfp is null && dates is null ? null : InventoryPlan.Hash(new { Cfp = cfp, Dates = dates, SubmissionUrl = submissionUrl });
+
     public OpportunityRecord Project(OpportunityRecord? before)
     {
         if (!SlugSanitizer.IsValid(Slug) || Slug.StartsWith("__", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(SourceRow) || !InventoryPlan.IsHash(SourceFingerprint)

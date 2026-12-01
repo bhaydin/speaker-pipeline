@@ -67,7 +67,8 @@ internal sealed record PlanningSearch(string? View, string? Text, OpportunitySta
     {
         var evidence = o.Event.CfpEvidence;
         var confirmed = CfpAvailability.IsConfirmedOpen(o.Event, now);
-        return new { o.Slug, o.ETag, o.Event.Name, o.Event.Location, editionYear = EditionResolver.EditionYear(o.Event),
+        return new { o.Slug, o.ETag, o.Event.Name, o.Event.Location, o.Event.EventDateStart, o.Event.EventDateEnd,
+            editionYear = EditionResolver.EditionYear(o.Event),
             o.Status, o.UserStatus, o.SystemVerdict, o.OwnerPriority, o.ProposedTalkAngle, o.OwnerNextAction, o.RevisitYear,
             pipelineNextAction = o.Event.NextAction, o.Event.StatusDetail,
             o.Event.CfpStatus, confirmedOpen = confirmed, deadlinePrecision = evidence?.DeadlinePrecision ?? CfpDeadlinePrecision.Unknown,

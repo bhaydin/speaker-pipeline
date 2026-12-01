@@ -33,25 +33,39 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
         var associated = new HashSet<string>();
         // Keep exact original source receipts. Re-previewing after a newer user edit must never undo it.
         var imported = new Dictionary<string, string>();
+        var recordedFacts = new HashSet<(string Row, string Slug, string Facts)>();
         if (snapshot is not null)
         {
             var rows = snapshot.Tables["Opportunities"];
             var restores = rows.Where(r => r.RowKey.EndsWith("-restore", StringComparison.Ordinal)).Select(r => (r.PartitionKey, r.RowKey)).ToHashSet();
             foreach (var r in rows.Where(r => r.RowKey.StartsWith("history-inventory-", StringComparison.Ordinal) && !r.RowKey.EndsWith("-restore", StringComparison.Ordinal)))
-                if (!restores.Contains((r.PartitionKey, r.RowKey + "-restore")) && r.Properties.TryGetValue("SourceFingerprint", out var hash)) imported[hash.Value] = r.PartitionKey;
+                if (!restores.Contains((r.PartitionKey, r.RowKey + "-restore")) && r.Properties.TryGetValue("SourceFingerprint", out var hash))
+                {
+                    imported[hash.Value] = r.PartitionKey;
+                    if (r.Properties.TryGetValue("OrganizerFactsFingerprint", out var facts))
+                        recordedFacts.Add((hash.Value, r.PartitionKey, facts.Value));
+                }
         }
 
         foreach (var row in workbook.Rows)
         {
             var fingerprint = InventoryPlan.Hash(row with { Row = 0 });
+            var choice = selected.GetValueOrDefault(row.Reference);
+            var newFacts = choice?.Action == "facts" ? InventoryChange.OrganizerFactsFingerprint(choice.VerifiedCfp, choice.EditionDates, choice.SubmissionUrl) : null;
+            if (choice?.Action == "facts" && (choice.Slug is null || choice.Status is not null || choice.RevisitYear is not null || choice.NextAction is not null ||
+                choice.EventType is not null || choice.DeclineReason is not null || newFacts is null))
+                throw new ArgumentException("A facts decision names the existing edition and supplies only reviewed organizer facts.");
             if (imported.TryGetValue(fingerprint, out var known))
             {
                 if (!inventory.TryGetValue(known, out var knownRecord)) throw new ArgumentException("An imported edition is missing its current record. Inspect the snapshot.");
                 associated.Add(known);
-                review.Add(new(row, "retained", "Previously imported. Subsequent decisions are preserved.", [known], knownRecord));
-                continue;
+                if (newFacts is not null && choice!.Slug != known) throw new ArgumentException("The organizer correction must target the edition previously imported from this source row.");
+                if (newFacts is null || recordedFacts.Contains((fingerprint, known, newFacts)))
+                {
+                    review.Add(new(row, "retained", "Previously imported. Subsequent decisions are preserved.", [known], knownRecord));
+                    continue;
+                }
             }
-            var choice = selected.GetValueOrDefault(row.Reference);
             var url = EditionResolver.PageKey(row.SourceLink);
             var start = ParseDate(row.EventDates);
             var match = EditionResolver.Resolve(new(row.Name, start, row.Location, SourceUrl: url), pool);
@@ -77,9 +91,6 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             var evidence = JsonSerializer.Serialize(new { Source = row, Decision = choice }, PrivateFiles.Json);
             if (choice?.Action == "facts")
             {
-                if (choice.Slug is null || choice.Status is not null || choice.RevisitYear is not null || choice.NextAction is not null ||
-                    choice.EventType is not null || choice.DeclineReason is not null || choice.EditionDates is null && choice.VerifiedCfp is null)
-                    throw new ArgumentException("A facts decision names the existing edition and supplies only reviewed organizer facts.");
                 var correction = new InventoryChange(row.Reference, fingerprint, before!.Slug, before.ETag, evidence,
                     null, null, null, null, null, null, null, null, VerifiedCfp: choice.VerifiedCfp, EditionDates: choice.EditionDates, SubmissionUrl: choice.SubmissionUrl);
                 _ = correction.Project(before);
