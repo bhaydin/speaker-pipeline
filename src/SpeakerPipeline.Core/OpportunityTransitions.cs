@@ -89,6 +89,7 @@ public static class OpportunityTransitions
             OwnerPriority = request.ClearOwnerPriority ? null : request.OwnerPriority ?? current.OwnerPriority,
             ProposedTalkAngle = UpdateText(current.ProposedTalkAngle, request.ProposedTalkAngle),
             OwnerNextAction = UpdateText(current.OwnerNextAction, request.OwnerNextAction),
+            UserNotes = string.IsNullOrWhiteSpace(request.Note) ? current.UserNotes : AppendNote(current.UserNotes, request.Note),
             UserTouchedAtUtc = now,
         };
     }

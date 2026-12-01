@@ -111,6 +111,17 @@ public sealed class OpportunityTransitionTests
     }
 
     [Fact]
+    public void A_note_with_a_plan_uses_the_same_append_limit_as_a_standalone_note()
+    {
+        var original = new OpportunityRecord { Event = Event(), UserNotes = new string('a', 7998) };
+        var plan = Request(OpportunityAction.SetOwnerPlan) with { OwnerPriority = 1, Note = " b " };
+        var updated = OpportunityTransitions.Apply(original, plan, Now);
+        Assert.Equal(original.UserNotes + "\nb", updated.UserNotes);
+        Assert.Equal(updated.UserNotes, OpportunityTransitions.Apply(updated, plan with { Note = " " }, Now).UserNotes);
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(original, plan with { Note = "bc" }, Now));
+    }
+
+    [Fact]
     public void Edition_decline_and_deferral_keep_history_searchable_without_suppression()
     {
         var source = new OpportunityRecord { Event = Event() with { Name = "North Woods 2026" }, UserNotes = "First" };

@@ -46,6 +46,8 @@ internal static class PlanningEndpoints
             if (action.Action is not (OpportunityAction.SetOwnerPlan or OpportunityAction.AppendNote or OpportunityAction.DeclineEdition or OpportunityAction.DeferEdition
                 or OpportunityAction.CancelRevisit or OpportunityAction.SetStatus or OpportunityAction.Drop or OpportunityAction.Restore))
                 return Results.BadRequest(new { error = "Unsupported planning action." });
+            if (action.Status.HasValue && action.Action != OpportunityAction.SetStatus)
+                return Results.BadRequest(new { error = "Use SetStatus to change the board status." });
             if (action.Action == OpportunityAction.SetStatus && action.Status is not (OpportunityStatus.New or OpportunityStatus.Monitor or OpportunityStatus.Outreach or OpportunityStatus.SubmitNow or OpportunityStatus.Drafting))
                 return Results.BadRequest(new { error = "Use an edition decision or record a confirmed per-talk submission." });
             var saved = await repo.ApplyActionAsync(slug, action, version, context.User.FindFirstValue("oid")!, ct);
