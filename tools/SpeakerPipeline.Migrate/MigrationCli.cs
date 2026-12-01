@@ -206,11 +206,13 @@ internal static class MigrationCli
         }
     }
 
-    private static HttpMessageHandler CreateHandler(CliOptions options)
+    internal static HttpMessageHandler CreateHandler(CliOptions options)
     {
         // No redirects: neither a bearer token nor a sample payload may leave the explicit origin.
         var transport = new HttpClientHandler { AllowAutoRedirect = false };
-        return new OperatorTokenHandler(options.Scope is null ? null : new AzureCliCredential(new AzureCliCredentialOptions { Subscription = options.Subscription }), options.Scope,
+        var credentialOptions = new AzureCliCredentialOptions();
+        if (options.Subscription is { } subscription) credentialOptions.Subscription = subscription;
+        return new OperatorTokenHandler(options.Scope is null ? null : new AzureCliCredential(credentialOptions), options.Scope,
             maintenance: options.Command is not ("samples" or "import" or "inventory-preview")) { InnerHandler = transport };
     }
 

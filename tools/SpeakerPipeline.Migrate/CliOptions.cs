@@ -4,7 +4,7 @@ internal sealed record CliOptions(string Command, Uri Api, string? Source, strin
     DateTimeOffset? At = null, int? PrepWindowDays = null, int? PrepThreshold = null, string? RepairsOutput = null, string? Decisions = null, string? Subscription = null)
 {
     public const string Usage = "Commands: samples, import, export, preview, review, review-scoring, apply, restore, restore-snapshot, migrate-opportunities, recompute. Required: --api <absolute URL>. " +
-        "Remote API: --scope <API scope> (Azure CLI login). samples/import: --source <directory> [--apply]. " +
+        "Remote API: --scope <API scope> [--subscription <hosting subscription GUID>] (Azure CLI login). samples/import: --source <directory> [--apply]. " +
         "export: --output <private snapshot.json>. preview: --source <snapshot.json> --output <private manifest.json>. " +
         "review: --source <reviewed-decisions.json> --snapshot <snapshot.json> --output <private manifest.json>. " +
         "review-scoring: --source <reviewed-scoring-decisions.json> --snapshot <snapshot.json> --output <private manifest.json> (offline proposal only). " +
@@ -51,7 +51,7 @@ internal sealed record CliOptions(string Command, Uri Api, string? Source, strin
             : args[0] == "inventory-preview" ? values.GetValueOrDefault("--snapshot") : null;
         var output = args[0] is "export" or "preview" or "apply" or "restore" or "restore-snapshot" or "migrate-opportunities" or "recompute" or "review" or "review-scoring" or "inventory-preview" or "inventory-apply" or "inventory-restore" ? Required("--output") : null;
         if (apply && args[0] is not ("samples" or "import" or "restore" or "restore-snapshot" or "migrate-opportunities" or "inventory-apply" or "inventory-restore")) throw new ArgumentException("--apply is only valid with imports, restores or opportunity migration.");
-        var allowed = new HashSet<string> { "--api", "--scope" };
+        var allowed = new HashSet<string> { "--api", "--scope", "--subscription" };
         if (source is not null) allowed.Add("--source");
         if (snapshot is not null) allowed.Add("--snapshot");
         if (output is not null) allowed.Add("--output");
@@ -73,7 +73,6 @@ internal sealed record CliOptions(string Command, Uri Api, string? Source, strin
             repairsOutput = Required("--repairs-output");
         }
         if (args[0] == "inventory-preview") allowed.Add("--decisions");
-        if (args[0].StartsWith("inventory-", StringComparison.Ordinal)) allowed.Add("--subscription");
         var subscription = values.GetValueOrDefault("--subscription");
         if (subscription is not null && !Guid.TryParseExact(subscription, "D", out _)) throw new ArgumentException("Use the hosting subscription GUID.");
         if (values.Keys.Any(k => !allowed.Contains(k))) throw new ArgumentException("An argument is not valid for this command.");
