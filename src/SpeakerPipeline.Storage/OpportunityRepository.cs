@@ -90,9 +90,12 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
 
     private static string DescribeAction(OpportunityActionRequest request, OpportunityRecord updated)
     {
-        if (request.Action == OpportunityAction.DeferEdition)
-            return $"Revisit the {updated.RevisitYear} edition." + (string.IsNullOrWhiteSpace(request.Note) ? "" : " " + request.Note.Trim());
-        if (request.Action == OpportunityAction.CancelRevisit) return "Cancelled the edition follow-up.";
+        if (request.Action is OpportunityAction.DeferEdition or OpportunityAction.CancelRevisit)
+        {
+            var decision = request.Action == OpportunityAction.DeferEdition
+                ? $"Revisit the {updated.RevisitYear} edition." : "Cancelled the edition follow-up.";
+            return string.IsNullOrWhiteSpace(request.Note) ? decision : $"{decision} {request.Note.Trim()}";
+        }
         if (request.Action == OpportunityAction.RecordLead)
             return string.IsNullOrWhiteSpace(request.Note) ? "Tracked lead from URL" : $"Tracked lead from URL. {request.Note.Trim()}";
         if (request.Action != OpportunityAction.SetOwnerPlan) return request.Note ?? request.Action.ToString();
@@ -103,6 +106,7 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
             changes.Add(updated.ProposedTalkAngle is { } angle ? $"Proposed talk — {angle}" : "Proposed talk cleared");
         if (request.OwnerNextAction is not null)
             changes.Add(updated.OwnerNextAction is { } next ? $"Next action — {next}" : "Next action cleared");
+        if (!string.IsNullOrWhiteSpace(request.Note)) changes.Add(request.Note.Trim());
         return string.Join("\n", changes);
     }
 

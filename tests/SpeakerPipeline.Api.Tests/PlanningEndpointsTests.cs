@@ -59,15 +59,26 @@ public sealed class PlanningEndpointsTests
         var page = await http.GetFromJsonAsync<JsonElement>("/v1/planning/opportunities");
         var item = Assert.Single(page.GetProperty("items").EnumerateArray());
         var slug = item.GetProperty("slug").GetString();
+        using var mixed = new HttpRequestMessage(HttpMethod.Post, $"/v1/planning/opportunities/{slug}/actions")
+        {
+            Content = JsonContent.Create(new { action = "SetOwnerPlan", status = "Drafting", ownerPriority = 1, idempotencyKey = "rank-and-status" })
+        };
+        mixed.Headers.TryAddWithoutValidation("If-Match", item.GetProperty("eTag").GetString());
+        mixed.Headers.Add("Idempotency-Key", "rank-and-status");
+        using var rejected = await http.SendAsync(mixed);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Null(repository.LastActor);
         using var update = new HttpRequestMessage(HttpMethod.Post, $"/v1/planning/opportunities/{slug}/actions")
         {
-            Content = JsonContent.Create(new { action = "SetOwnerPlan", ownerPriority = 1, idempotencyKey = "rank-one" })
+            Content = JsonContent.Create(new { action = "SetOwnerPlan", ownerPriority = 1, note = "Ask about audience fit.", idempotencyKey = "rank-one" })
         };
         update.Headers.TryAddWithoutValidation("If-Match", item.GetProperty("eTag").GetString());
         update.Headers.Add("Idempotency-Key", "rank-one");
         using var saved = await http.SendAsync(update);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
-        Assert.Equal(1, (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ownerPriority").GetInt32());
+        var plan = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, plan.GetProperty("ownerPriority").GetInt32());
+        Assert.Equal("Ask about audience fit.", plan.GetProperty("userNotes").GetString());
         Assert.Equal(Owner, repository.LastActor);
     }
 

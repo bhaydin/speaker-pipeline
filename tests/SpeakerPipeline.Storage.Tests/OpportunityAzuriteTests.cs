@@ -19,7 +19,8 @@ public sealed class OpportunityAzuriteTests
             var evidence = new CfpEvidenceRecord("https://example.invalid/cfp", DateTimeOffset.UtcNow.AddDays(-1),
                 CfpStatus.Open, null, CfpDeadlinePrecision.Rolling, null, true);
             var original = await repository.UpsertFactsAsync(Event() with { CfpEvidence = evidence });
-            var plan = Action(OpportunityAction.SetOwnerPlan) with { OwnerPriority = 1, ProposedTalkAngle = "Observability", OwnerNextAction = "Check schedule" };
+            var plan = Action(OpportunityAction.SetOwnerPlan) with
+                { OwnerPriority = 1, ProposedTalkAngle = "Observability", OwnerNextAction = "Check schedule", Note = "Check the audience." };
             var planned = await repository.ApplyActionAsync(original.Slug, plan, original.ETag, "owner");
             var append = Action(OpportunityAction.AppendNote) with { Note = "Ask about the workshop." };
             var noted = await repository.ApplyActionAsync(original.Slug, append, planned.ETag, "owner");
@@ -30,16 +31,42 @@ public sealed class OpportunityAzuriteTests
             Assert.Equal(1, rescored.OwnerPriority);
             Assert.Equal("Observability", rescored.ProposedTalkAngle);
             Assert.Equal("Check schedule", rescored.OwnerNextAction);
-            Assert.Equal(append.Note, rescored.UserNotes);
+            Assert.Equal($"{plan.Note}\n{append.Note}", rescored.UserNotes);
+            Assert.Equal(planned.ETag, (await repository.ApplyActionAsync(original.Slug, plan, original.ETag, "owner")).ETag);
             Assert.Equal(noted.ETag, (await repository.ApplyActionAsync(original.Slug, append, planned.ETag, "owner")).ETag);
+            Assert.Equal(rescored.UserNotes, (await repository.GetAsync(original.Slug))!.UserNotes);
             var entries = await repository.GetHistoryAsync(original.Slug);
             Assert.Single(entries, e => e.Action == OpportunityAction.AppendNote);
-            Assert.Contains(entries, e => e.Action == OpportunityAction.SetOwnerPlan && e.Actor == "owner" && e.Reason!.Contains("Observability"));
+            var savedPlan = Assert.Single(entries, e => e.Action == OpportunityAction.SetOwnerPlan);
+            Assert.Equal("owner", savedPlan.Actor);
+            Assert.Contains("Observability", savedPlan.Reason);
+            Assert.Contains(plan.Note, savedPlan.Reason);
             await Assert.ThrowsAsync<OpportunityConflictException>(() => repository.ApplyActionAsync(original.Slug, plan with
                 { IdempotencyKey = "stale-plan" }, planned.ETag, "owner"));
         }
         finally { await table.DeleteAsync(); }
     }
+
+    [MaintenanceAzuriteFact]
+    public async Task Cancelling_a_revisit_keeps_the_optional_reason_in_edition_history()
+    {
+        var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));
+        await table.CreateAsync();
+        try
+        {
+            var repository = new OpportunityRepository(table, TimeProvider.System);
+            var edition = await repository.UpsertFactsAsync(Event());
+            var defer = Action(OpportunityAction.DeferEdition) with { TargetYear = 2030 };
+            var deferred = await repository.ApplyActionAsync(edition.Slug, defer, edition.ETag, "owner");
+            var cancel = Action(OpportunityAction.CancelRevisit) with { Note = "  The organizer retired the event.  " };
+            var cancelled = await repository.ApplyActionAsync(edition.Slug, cancel, deferred.ETag, "owner");
+            Assert.Null(cancelled.RevisitYear);
+            var saved = Assert.Single(await repository.GetHistoryAsync(edition.Slug), h => h.Action == OpportunityAction.CancelRevisit);
+            Assert.Equal("Cancelled the edition follow-up. The organizer retired the event.", saved.Reason);
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
     [MaintenanceAzuriteFact]
     public async Task Actionable_decision_guards_apply_without_catalog_and_idempotent_replay_precedes_new_guards()
     {
