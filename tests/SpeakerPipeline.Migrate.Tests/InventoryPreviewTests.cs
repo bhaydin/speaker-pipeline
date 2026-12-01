@@ -42,6 +42,49 @@ public sealed class InventoryPreviewTests
     }
 
     [Fact]
+    public void Reviewed_new_edition_uses_its_selected_name_and_slug_and_retains_workbook_title_in_the_receipt()
+    {
+        var otherEdition = Live("oak-forum-north-2028", "Oak Forum North 2028");
+        var row = Row("Outreach", 6, otherEdition.Event.Name);
+        var book = new PlanningWorkbook(InventoryPlan.Hash("workbook"), [row]);
+        var records = new Dictionary<string, OpportunityRecord> { [otherEdition.Slug] = otherEdition };
+        var decision = new InventorySelection(row.Reference, "new", "Owner selected the southern edition", "oak-forum-south-2028",
+            EditionName: "Oak Forum South 2028");
+        InventoryPreview Preview(InventorySelection d, MaintenanceSnapshot? snapshot = null) =>
+            InventoryPreview.Build(Origin, book, records, new(book.Hash, [d]), snapshot);
+        var preview = Preview(decision);
+        var change = Assert.Single(preview.Plan.Changes);
+        var created = change.Project(null);
+        Assert.Equal(decision.Slug, created.Slug);
+        Assert.Equal(decision.EditionName, created.Event.Name);
+        Assert.DoesNotContain(row.Name, created.Event.EditionNameAliases ?? []);
+        Assert.Equal(row.Name, Assert.Single(preview.Rows).Source.Name);
+        Assert.Contains(otherEdition.Slug, preview.LiveOnly);
+        using var evidence = System.Text.Json.JsonDocument.Parse(change.Evidence);
+        Assert.Equal(row.Name, evidence.RootElement.GetProperty("source").GetProperty("name").GetString());
+        Assert.Equal(decision.EditionName, evidence.RootElement.GetProperty("decision").GetProperty("editionName").GetString());
+        Assert.Equal(InventoryPlan.Hash(row with { Row = 0 }), change.SourceFingerprint);
+
+        records[created.Slug] = created with { UserStatus = OpportunityStatus.Drafting };
+        Assert.Throws<ArgumentException>(() => Preview(decision));
+        var receipt = new MaintenanceEntity { PartitionKey = created.Slug, RowKey = "history-inventory-original", ETag = "token",
+            Properties = new() { ["SourceFingerprint"] = new(MaintenanceValueType.String, change.SourceFingerprint) } };
+        var snapshot = new MaintenanceSnapshot { SnapshotId = "fixture", Checksum = "fixture", Target = new() { TableEndpoint = "fixture" },
+            Tables = new() { ["Opportunities"] = [receipt] } };
+        var repeated = Preview(decision, snapshot);
+        Assert.Empty(repeated.Plan.Changes);
+        var retained = Assert.Single(repeated.Rows);
+        Assert.Equal("retained", retained.Disposition);
+        Assert.Equal(created.Slug, Assert.Single(retained.Candidates));
+        Assert.Equal(OpportunityStatus.Drafting, retained.Before!.UserStatus);
+        Assert.Throws<ArgumentException>(() => Preview(decision with { Slug = otherEdition.Slug }, snapshot));
+        foreach (var action in new[] { "keep", "review", "match", "use", "facts" })
+            Assert.Throws<ArgumentException>(() => Preview(decision with { Action = action }, snapshot));
+        Assert.Throws<ArgumentException>(() => Preview(decision with { Slug = null }));
+        Assert.Throws<ArgumentException>(() => Preview(decision with { EditionName = "  " }));
+    }
+
+    [Fact]
     public void Duplicate_source_rows_and_ambiguous_editions_are_held_and_previous_import_preserves_newer_decisions()
     {
         var row = Row("Passed", 6, "Oak Summit 2028");
