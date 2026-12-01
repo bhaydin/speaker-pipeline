@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Migrate;
 
 internal sealed record InventorySelection(string Row, string Action, string Reason, string? Slug = null,
     OpportunityStatus? Status = null, int? RevisitYear = null, string? NextAction = null, EventType? EventType = null, CfpEvidenceRecord? VerifiedCfp = null, string? DeclineReason = null,
-    InventoryEditionDates? EditionDates = null, string? SubmissionUrl = null);
+    InventoryEditionDates? EditionDates = null, string? SubmissionUrl = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditionName = null);
 internal sealed record InventorySelections(string WorkbookHash, List<InventorySelection> Decisions);
 internal sealed record InventoryReview(PlanningRow Source, string Disposition, string Reason, string[] Candidates, OpportunityRecord? Before);
 internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, InventoryPlan Plan, List<InventoryReview> Rows, string[] LiveOnly)
@@ -51,6 +53,9 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
         {
             var fingerprint = InventoryPlan.Hash(row with { Row = 0 });
             var choice = selected.GetValueOrDefault(row.Reference);
+            if (choice?.EditionName is not null && (choice.Action != "new" || string.IsNullOrWhiteSpace(choice.EditionName) || !SlugSanitizer.IsValid(choice.Slug)))
+                throw new ArgumentException("An editionName requires a reviewed new decision with a nonblank title and an explicit valid slug.");
+            var editionName = choice?.EditionName?.Trim() ?? row.Name;
             var newFacts = choice?.Action == "facts" ? InventoryChange.OrganizerFactsFingerprint(choice.VerifiedCfp, choice.EditionDates, choice.SubmissionUrl) : null;
             if (choice?.Action == "facts" && (choice.Slug is null || choice.Status is not null || choice.RevisitYear is not null || choice.NextAction is not null ||
                 choice.EventType is not null || choice.DeclineReason is not null || newFacts is null))
@@ -59,6 +64,8 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             {
                 if (!inventory.TryGetValue(known, out var knownRecord)) throw new ArgumentException("An imported edition is missing its current record. Inspect the snapshot.");
                 associated.Add(known);
+                if (choice?.EditionName is not null && choice.Slug != known)
+                    throw new ArgumentException("The reviewed new edition must match the slug previously imported from this source row.");
                 if (newFacts is not null && choice!.Slug != known) throw new ArgumentException("The organizer correction must target the edition previously imported from this source row.");
                 if (newFacts is null || recordedFacts.Contains((fingerprint, known, newFacts)))
                 {
@@ -68,7 +75,7 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             }
             var url = EditionResolver.PageKey(row.SourceLink);
             var start = ParseDate(row.EventDates);
-            var match = EditionResolver.Resolve(new(row.Name, start, row.Location, SourceUrl: url), pool);
+            var match = EditionResolver.Resolve(new(editionName, start, row.Location, SourceUrl: url), pool);
             var candidates = match.Candidates.Select(e => e.Slug).ToArray();
             foreach (var slug in candidates.Where(inventory.ContainsKey)) associated.Add(slug);
             var slugKey = choice?.Slug ?? match.Slug;
@@ -128,7 +135,7 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             if (choice?.RevisitYear is not null) status = OpportunityStatus.NotPursuing;
             var create = before is not null ? null : new EventRecord
             {
-                Slug = slugKey!, Name = row.Name, EventType = choice?.EventType ?? EventType.Conference, Priority = Priority.NA,
+                Slug = slugKey!, Name = editionName, EventType = choice?.EventType ?? EventType.Conference, Priority = Priority.NA,
                 Category = EventCategory.Monitor, SourceSeenOn = SourceSeenOn.Manual, EventUrl = url, Location = row.Location,
                 EventDateStart = start, StatusDetail = row.Status, CfpStatus = closed ? CfpStatus.Closed : CfpStatus.Unknown
             };
@@ -142,7 +149,7 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             var nextAction = choice?.NextAction ?? (IsDeferred(row.Status) && choice?.RevisitYear is null && before?.OwnerNextAction is null
                 ? "Review the deferred opportunity and choose when to revisit. " + row.Status : null);
             var change = new InventoryChange(row.Reference, fingerprint, slugKey!, before?.ETag, evidence, create, status, row.Priority, row.Angle,
-                note, nextAction, reason, choice?.RevisitYear, row.Name, url, closed, choice?.VerifiedCfp, replaceReason, choice?.EditionDates, choice?.SubmissionUrl);
+                note, nextAction, reason, choice?.RevisitYear, editionName, url, closed, choice?.VerifiedCfp, replaceReason, choice?.EditionDates, choice?.SubmissionUrl);
             _ = change.Project(before);
             proposals.Add(change);
             if (create is not null && pool.All(e => e.Slug != create.Slug)) pool.Add(create);
