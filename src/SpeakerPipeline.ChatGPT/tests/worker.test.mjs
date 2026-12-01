@@ -30,8 +30,12 @@ function setup() {
     return new URLSearchParams({ token: match[1] });
   };
   const submit = async path => send(path, "POST", await form(path));
+  const signIn = async () => {
+    const state = new URL((await submit("/connect")).headers.get("location")).searchParams.get("state");
+    return send("/oauth/complete?code=fixture-code&state=" + state);
+  };
   const rpc = async (method, params, user) => send("/mcp", "POST", { jsonrpc: "2.0", id: 8, method, params }, user);
-  return { send, form, submit, rpc, entries };
+  return { send, form, submit, signIn, rpc, entries, env };
 }
 
 test("account links recover to the private landing page and browser forms reach the chooser", async () => {
@@ -45,6 +49,7 @@ test("account links recover to the private landing page and browser forms reach 
   const home = await send("/");
   assert.equal(home.headers.get("referrer-policy"), "same-origin");
   assert.equal(home.headers.get("cache-control"), "no-store");
+  assert.match(await home.text(), /work or school account/);
   for (const source of [site, null, "null"]) {
     const response = await send("/connect", "POST", await form("/connect"), undefined, source);
     assert.equal(response.status, 303);
@@ -53,6 +58,19 @@ test("account links recover to the private landing page and browser forms reach 
     assert.equal(location.searchParams.get("prompt"), "select_account");
     assert.equal(response.headers.get("referrer-policy"), "no-referrer");
   }
+});
+
+test("the optional owner address is private display text only", async () => {
+  const { send, submit, env } = setup();
+  env.PLANNING_OWNER_LOGIN = "speaker+<test>&owner@example.org";
+  const home = await send("/");
+  assert.match(await home.text(), /speaker\+&lt;test&gt;&amp;owner@example\.org/);
+  const anonymous = await send("/", "GET", undefined, "");
+  assert.equal(anonymous.status, 401);
+  assert.doesNotMatch(await anonymous.text(), /speaker\+/);
+  const login = new URL((await submit("/connect")).headers.get("location"));
+  assert.equal(login.searchParams.has("login_hint"), false);
+  assert.equal(login.searchParams.get("prompt"), "select_account");
 });
 
 test("invalid, mismatched and expired account forms point back to the Site without changing a grant", async t => {
@@ -92,6 +110,7 @@ test("owner linking uses account selection and PKCE, seals grants, and retries a
   const requests = [];
   t.mock.method(globalThis, "fetch", async (uri, init) => {
     const url = new URL(uri);
+    assert.equal(init.redirect, "manual");
     if (url.hostname === "login.microsoftonline.com") {
       assert.equal(init.body.get("grant_type"), "authorization_code");
       assert.ok(init.body.get("code_verifier").length >= 43);
@@ -131,6 +150,100 @@ test("owner linking uses account selection and PKCE, seals grants, and retries a
   assert.equal((await submit("/disconnect")).status, 303);
   assert.equal((await (await rpc("tools/call", { name: "list_talks" })).json()).result.isError, true);
   assert.equal(requests.length, 5);
+});
+
+test("callback failures identify their stage and never return or log upstream data", async t => {
+  const stages = ["reading the saved sign-in request", "claiming the sign-in request", "exchanging the Microsoft sign-in code",
+    "checking the dashboard owner account", "saving the verified connection"];
+  for (const stage of stages) {
+    await t.test(stage, async sub => {
+      const { env, signIn, entries } = setup();
+      const diagnostic = sub.mock.method(console, "error", () => {});
+      const failure = () => { throw new Error("upstream-private-detail fixture-code fixture-access"); };
+      if (stage === stages[0]) sub.mock.method(env.BUCKET, "get", failure);
+      const originalPut = env.BUCKET.put;
+      sub.mock.method(env.BUCKET, "put", async (key, raw, options) => {
+        if (options?.onlyIf && stage === (options.customMetadata ? stages[4] : stages[1])) failure();
+        return originalPut(key, raw, options);
+      });
+      const calls = [];
+      sub.mock.method(globalThis, "fetch", async (uri, init) => {
+        assert.equal(init.redirect, "manual");
+        const url = new URL(uri);
+        calls.push(url.hostname);
+        if (url.hostname === "login.microsoftonline.com") {
+          if (stage === stages[2]) return Response.redirect("https://example.org/upstream-private-detail", 307);
+          return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+        }
+        assert.equal(url.origin, api);
+        if (stage === stages[3]) return Response.redirect("https://example.org/upstream-private-detail", 302);
+        return Response.json({ connected: true });
+      });
+      const result = await signIn();
+      const page = await result.text();
+      assert.equal(result.status, 503);
+      assert.ok(page.includes(stage));
+      assert.match(page, /href="\/"/);
+      assert.doesNotMatch(page, /fixture-|upstream-private-detail/);
+      assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [["Speaker Pipeline could not finish " + stage + "."]]);
+      assert.ok([...entries.values()].every(entry => entry.customMetadata?.phase !== "linked"));
+      assert.ok(!calls.includes("example.org"));
+    });
+  }
+});
+
+test("only a positive session result links the dashboard account", async t => {
+  const { signIn, entries } = setup();
+  t.mock.method(globalThis, "fetch", async uri => new URL(uri).hostname === "login.microsoftonline.com"
+    ? Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 })
+    : Response.json({ connected: false }));
+  assert.equal((await signIn()).status, 502);
+  assert.ok([...entries.values()].every(entry => entry.customMetadata?.phase !== "linked"));
+});
+
+test("a throttled conditional grant write retries with its original data and ETag", async t => {
+  const { signIn, env } = setup();
+  const exchanges = t.mock.method(globalThis, "fetch", async uri => new URL(uri).hostname === "login.microsoftonline.com"
+    ? Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 })
+    : Response.json({ connected: true }));
+  const originalPut = env.BUCKET.put;
+  const attempts = [];
+  t.mock.method(env.BUCKET, "put", async (key, raw, options) => {
+    if (options?.customMetadata?.phase === "linked") {
+      attempts.push({ key, raw, options });
+      if (attempts.length === 1) throw new Error("R2 write rate limited (10058)");
+    }
+    return originalPut(key, raw, options);
+  });
+  assert.equal((await signIn()).status, 303);
+  assert.equal(exchanges.mock.callCount(), 2);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0], attempts[1]);
+});
+
+test("a redirect during backlog access or token refresh leaves the destination untouched", async t => {
+  const { signIn, rpc } = setup();
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    assert.equal(init.redirect, "manual");
+    const url = new URL(uri);
+    calls.push(url.hostname);
+    if (url.hostname === "login.microsoftonline.com" && init.body.get("grant_type") === "authorization_code") {
+      return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+    }
+    if (url.origin === api && url.pathname.endsWith("/session")) return Response.json({ connected: true });
+    return Response.redirect("https://example.org/private-target", 307);
+  });
+  assert.equal((await signIn()).status, 303);
+  const read = async () => (await (await rpc("tools/call", { name: "list_talks" })).json()).result;
+  const backlog = await read();
+  assert.equal(backlog.isError, true);
+  const later = Date.now() + 3600000;
+  t.mock.method(Date, "now", () => later);
+  const refresh = await read();
+  assert.equal(refresh.isError, true);
+  assert.doesNotMatch(JSON.stringify([backlog, refresh]), /private-target|fixture-access|fixture-refresh/);
+  assert.deepEqual(calls, ["login.microsoftonline.com", new URL(api).hostname, new URL(api).hostname, "login.microsoftonline.com"]);
 });
 
 test("a different Microsoft account cannot link even when its token exchange succeeds", async t => {
