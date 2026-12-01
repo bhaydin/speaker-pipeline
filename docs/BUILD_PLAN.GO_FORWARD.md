@@ -6,9 +6,9 @@ _Current priority updated 2026-11-30. The July audit and phases below record the
 
 Deliver a private Speaker Pipeline plugin for ordinary ChatGPT conversations and the **Conference Planning** project. The first release covers the read and write workflows below and brings the existing inventory into the live pipeline for day-to-day use.
 
-The private Site plugin is deployed in Personal Pro and connects to the Azure pipeline using the Microsoft dashboard owner's identity. The owner tested typed requests in Conference Planning. A live plugin lookup and an edition decline were verified against the API, including the saved reason and a single history entry. [Connection and release runbook](chatgpt-planning.md)
+The private Site plugin is deployed in Personal Pro and connects to the Azure pipeline using the Microsoft dashboard owner's identity. The owner verified typed requests in Conference Planning and confirmed that dictation and Voice Live work with Speaker Pipeline. A live plugin lookup and an edition decline were verified against the API, including the saved reason and a single history entry. [Connection and release runbook](chatgpt-planning.md)
 
-The historical inventory has been imported. The frozen production comparison verified every reviewed edition, all nine data tables and zero further changes on a repeat preview. The owner can now use the reconciled inventory in ChatGPT. Remaining checks include a dictated request, a spoken lookup and update in Voice Live, and saving the project instructions in Conference Planning.
+The historical inventory has been imported. The frozen production comparison verified every reviewed edition, all nine data tables and zero further changes on a repeat preview. The owner can now use the reconciled inventory in ChatGPT. A separate check in an ordinary chat and confirmation that the Conference Planning project instructions have been saved remain open.
 
 ### First-release workflows
 
@@ -22,7 +22,7 @@ The historical inventory has been imported. The frozen production comparison ver
 | “Add this CFP from its URL.” | Use the existing ingestion path. Identify the event edition, extract the dates and CFP details, check for a duplicate and report whether the lead was added, matched or needs review. |
 | “Save this note,” “I'm drafting it,” or “I submitted this talk.” | Save notes and update the applicable backlog state. Record a factual per-talk submission or outcome when explicitly confirmed and the required details are present. Preserve the distinction between intent and an actual submission. |
 
-Support typed requests, dictation and conversational [ChatGPT Voice Live](https://help.openai.com/en/articles/20001274-chatgpt-voice) where the connection is available. Voice requests use the same tools and validation. If ChatGPT requires approval on web or mobile, complete it on screen. Verify Voice Live with this particular plugin in the target workspace during the first release.
+Support typed requests, dictation and conversational [ChatGPT Voice Live](https://help.openai.com/en/articles/20001274-chatgpt-voice) where the connection is available. Voice requests use the same tools and validation. If ChatGPT requires approval on web or mobile, complete it on screen.
 
 ### Connection and shared state
 
