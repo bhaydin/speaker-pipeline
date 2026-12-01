@@ -66,6 +66,19 @@ const grantPath = user => "grants/" + user;
 const redirect = location => new Response(null, { status: 303, headers: { ...safeHeaders, location } });
 const msg = (message, status) => new Response(message, { status, headers: { ...safeHeaders, "content-type": "text/plain; charset=utf-8" } });
 
+async function replaceGrant(env, user, grant, etag, customMetadata) {
+  const key = grantPath(user);
+  const encrypted = await seal(env, user, grant);
+  const options = { onlyIf: { etagMatches: etag }, customMetadata };
+  try {
+    return await env.BUCKET.put(key, encrypted, options);
+  } catch (error) {
+    // R2 can throttle consecutive writes to the same key. The retry must still own the original version.
+    if (!error?.message?.endsWith("(10058)")) throw error;
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    return env.BUCKET.put(key, encrypted, options);
+  }
+}
 async function startSignIn(env, user) {
   const state = random(), verifier = random();
   await env.BUCKET.put(grantPath(user), await seal(env, user, { phase: "pending", state, verifier, expires: Date.now() + 600000 }));
@@ -74,9 +87,16 @@ async function startSignIn(env, user) {
     scope: scope(env), redirect_uri: callback(env), state, code_challenge_method: "S256", code_challenge: await digest(verifier) });
   return redirect(url.href);
 }
+async function fetchDirect(url, init) {
+  // The Site runtime supports manual redirects. Credentials must stay on the configured origin.
+  const response = await fetch(url, { ...init, redirect: "manual" });
+  if (response.status >= 300 && response.status < 400) throw new Error("Unexpected upstream redirect.");
+  return response;
+}
 async function exchange(env, params) {
-  const res = await fetch(new URL("token", issuer(env)), { method: "POST", redirect: "error",
+  const res = await fetchDirect(new URL("token", issuer(env)), { method: "POST",
     body: new URLSearchParams({ client_id: env.ENTRA_CLIENT_ID, client_secret: env.ENTRA_CLIENT_SECRET, scope: scope(env), ...params }) });
+  if (res.status === 429 || res.status >= 500) throw new Error("Microsoft token service unavailable.");
   if (!res.ok) return null;
   const t = await res.json();
   return typeof t.access_token === "string" && Number(t.expires_in) > 0 ?
@@ -84,20 +104,34 @@ async function exchange(env, params) {
 }
 async function completeSignIn(env, user, url) {
   const key = grantPath(user);
-  const entry = await env.BUCKET.get(key);
-  if (!entry) return msg("Start sign-in again from the private Site.", 400);
-  const saved = await unseal(env, user, await entry.json());
-  if (saved.phase !== "pending" || saved.state !== url.searchParams.get("state") || saved.expires <= Date.now() || !url.searchParams.get("code")) return msg("Sign-in was cancelled or expired. Open the Site to try again.", 400);
-  const consumed = await env.BUCKET.put(key, await seal(env, user, { phase: "redeeming" }), { onlyIf: { etagMatches: entry.etag } });
-  if (!consumed) return msg("This sign-in has already been used.", 409);
-  const tokens = await exchange(env, { grant_type: "authorization_code", code: url.searchParams.get("code"), code_verifier: saved.verifier, redirect_uri: callback(env) });
-  if (!tokens?.refresh) return msg("Microsoft did not issue a renewable planning grant. Start sign-in again.", 401);
-  const check = await fetch(origin(env.PIPELINE_ORIGIN) + "/v1/planning/session", { redirect: "error", headers: { Authorization: "Bearer " + tokens.access } });
-  if (!check.ok) return msg("The pipeline could not authorize this account. Open the Site and select the dashboard owner account.", check.status === 403 ? 403 : 502);
-  const linked = await env.BUCKET.put(key, await seal(env, user, { ...tokens, phase: "linked" }),
-    { onlyIf: { etagMatches: consumed.etag }, customMetadata: { phase: "linked" } });
-  if (!linked) return msg("The connection changed while signing in. Open the Site to check its status.", 409);
-  return redirect(origin(env.SITE_ORIGIN) + "/");
+  let stage = "reading the saved sign-in request";
+  try {
+    const entry = await env.BUCKET.get(key);
+    if (!entry) return retryFromHome("The Site could not find your sign-in request.", 400);
+    const saved = await unseal(env, user, await entry.json());
+    if (saved.phase !== "pending" || saved.state !== url.searchParams.get("state") || saved.expires <= Date.now() || !url.searchParams.get("code")) {
+      return retryFromHome("The sign-in request expired, was cancelled, or has already been used.", 400);
+    }
+    stage = "claiming the sign-in request";
+    const consumed = await replaceGrant(env, user, { phase: "redeeming" }, entry.etag);
+    if (!consumed) return retryFromHome("This sign-in has already been used.", 409);
+    stage = "exchanging the Microsoft sign-in code";
+    const tokens = await exchange(env, { grant_type: "authorization_code", code: url.searchParams.get("code"), code_verifier: saved.verifier, redirect_uri: callback(env) });
+    if (!tokens?.refresh) return retryFromHome("Microsoft did not issue access for this connection.", 401);
+    stage = "checking the dashboard owner account";
+    const check = await fetchDirect(origin(env.PIPELINE_ORIGIN) + "/v1/planning/session", { headers: { Authorization: "Bearer " + tokens.access } });
+    if (check.status === 403) return retryFromHome("Select the Microsoft work or school account that owns the dashboard.", 403);
+    if (!check.ok || (await check.json())?.connected !== true) return retryFromHome("The dashboard could not verify the account.", 502);
+    stage = "saving the verified connection";
+    const linked = await replaceGrant(env, user, { ...tokens, phase: "linked" }, consumed.etag, { phase: "linked" });
+    if (!linked) return retryFromHome("The connection changed while signing in.", 409);
+    return redirect(origin(env.SITE_ORIGIN) + "/");
+  } catch {
+    // Upstream error text can contain the callback URL, code or token. Report the fixed stage only.
+    const message = "Speaker Pipeline could not finish " + stage + ".";
+    console.error(message);
+    return retryFromHome(message, 503);
+  }
 }
 async function accessToken(env, user) {
   const key = grantPath(user), entry = await env.BUCKET.get(key);
@@ -108,7 +142,7 @@ async function accessToken(env, user) {
   const renewed = await exchange(env, { grant_type: "refresh_token", refresh_token: saved.refresh });
   if (renewed) {
     renewed.refresh ??= saved.refresh;
-    const stored = await env.BUCKET.put(key, await seal(env, user, { ...renewed, phase: "linked" }), { onlyIf: { etagMatches: entry.etag }, customMetadata: { phase: "linked" } });
+    const stored = await replaceGrant(env, user, { ...renewed, phase: "linked" }, entry.etag, { phase: "linked" });
     if (stored) return renewed.access;
   }
   const winner = await env.BUCKET.get(key);
@@ -139,7 +173,7 @@ async function invoke(env, user, name, args) {
   const routes = { search_opportunities: "/opportunities", get_opportunity: edition, list_talks: "/talks", update_backlog: edition + "/actions", add_lead_from_url: "/ingest", record_submission: edition + "/submissions" };
   const url = new URL("/v1/planning" + routes[name], origin(env.PIPELINE_ORIGIN));
   const headers = { Authorization: "Bearer " + token };
-  const init = { headers, redirect: "error" };
+  const init = { headers };
   if (definition.annotations.readOnlyHint) {
     if (name === "search_opportunities") url.search = new URLSearchParams(fields);
   } else {
@@ -150,7 +184,7 @@ async function invoke(env, user, name, args) {
     init.method = "POST";
     init.body = JSON.stringify(name === "add_lead_from_url" ? fields : { ...fields, idempotencyKey: key });
   }
-  const response = await fetch(url, init);
+  const response = await fetchDirect(url, init);
   if (response.status === 401 || response.status === 403) return toolResult("Reconnect using the Microsoft dashboard owner account at " + origin(env.SITE_ORIGIN) + "/", true);
   if (response.status === 412) return toolResult("This edition or submission changed. Read it again and resolve the difference with the speaker.", true);
   if (!response.ok) {
@@ -195,13 +229,17 @@ async function validAccountForm(request, env, user, path) {
   } catch { return false; }
 }
 const htmlHeaders = { ...safeHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://login.microsoftonline.com; base-uri 'none'" };
-function retryAccountForm() {
-  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Speaker Pipeline</title><main><p>This account form could not be verified. <a href="/">Open Speaker Pipeline</a> and try again.</p></main></html>',
-    { status: 403, headers: htmlHeaders });
+function escapeHtmlText(text) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+function retryFromHome(message, status) {
+  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Speaker Pipeline</title><main><p>' + escapeHtmlText(message) + '</p><p><a href="/">Open Speaker Pipeline</a> to try again.</p></main></html>',
+    { status, headers: htmlHeaders });
 }
 async function landing(env, user) {
   const connected = (await env.BUCKET.head(grantPath(user)))?.customMetadata?.phase === "linked";
-  const label = connected ? "Microsoft account connected" : "Connect your Microsoft dashboard owner account";
+  const owner = env.PLANNING_OWNER_LOGIN ? " <strong>" + escapeHtmlText(env.PLANNING_OWNER_LOGIN) + "</strong>" : "";
+  const label = connected ? "Microsoft account connected" : "Choose the Microsoft work or school account" + owner + " that owns the dashboard. If Microsoft shows a different account, select <strong>Use another account</strong>";
   const connect = await accountForm(env, user, "/connect", connected ? "Choose another Microsoft account" : "Sign in with Microsoft");
   const disconnect = connected ? await accountForm(env, user, "/disconnect", "Disconnect") : "";
   const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Speaker Pipeline</title><style>body{font:1.1rem/1.55 system-ui;color:#17263b;max-width:38rem;margin:12vh auto;padding:1.5rem}h1{font-size:2.5rem}button{font:inherit;padding:.6rem 1rem;background:#184655;color:white;border:0;border-radius:.3rem;cursor:pointer}form{margin:.8rem 0}</style><main><h1>Speaker Pipeline</h1><p>' + label + '.</p>' + connect + (connected ? '<p>In a ChatGPT chat or Conference Planning, select Speaker Pipeline and ask what’s open.</p>' + disconnect : '') + '</main></html>';
@@ -219,7 +257,7 @@ export default { async fetch(request, env) {
     const accountAction = url.pathname === "/connect" || url.pathname === "/disconnect";
     if (accountAction && request.method === "GET") return redirect(origin(env.SITE_ORIGIN) + "/");
     if (accountAction && request.method === "POST") {
-      if (!await validAccountForm(request, env, user, url.pathname)) return retryAccountForm();
+      if (!await validAccountForm(request, env, user, url.pathname)) return retryFromHome("This account form could not be verified.", 403);
       if (url.pathname === "/connect") return await startSignIn(env, user);
       await env.BUCKET.delete(grantPath(user));
       return redirect(origin(env.SITE_ORIGIN) + "/");
