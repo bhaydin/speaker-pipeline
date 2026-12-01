@@ -116,7 +116,7 @@ public class DiscoveryAgentTests
     {
         var api = new RecordingApiClient();
         var agent = new DiscoveryAgent(
-            new ThrowingChatClient(),
+            new ExtractionChatClient(),
             api,
             [new StubSourceAdapter(new DiscoveryCandidate
             {
@@ -133,6 +133,138 @@ public class DiscoveryAgentTests
         Assert.Empty(report.Quarantined);
         Assert.Equal(1, report.Funnel.Dropped["invalid_candidate"]);
         Assert.Empty(api.UpsertedEvents);
+    }
+
+    [Fact]
+    public async Task Url_ingest_keeps_one_record_on_retry_and_scheduled_discovery_reuses_it()
+    {
+        const string url = "https://organizer.test/cfp";
+        const string output = """{"isEvent":true,"eventName":"Pine Summit","eventStartDate":"2028-07-12","cfpStatus":"Open","isOrganizerPage":true,"cfpEvidenceText":"Call now open","eventUrl":"https://organizer.test/","confidence":9}""";
+        var api = new RecordingApiClient();
+        var options = Options.Create(new DiscoveryOptions());
+        using var http = new HttpClient(new PageHandler());
+        var ingest = new EventIngestor(http, new ExtractionChatClient(output), api, options, NullLogger<EventIngestor>.Instance);
+        var prepared = await ingest.PrepareAsync(url, null, null);
+        Assert.Equal(IngestStatus.Created, prepared.Result.Status);
+        Assert.Equal("pine-summit-2028", prepared.Facts!.Slug);
+        Assert.Null(prepared.ExpectedETag);
+        Assert.Empty(api.UpsertedEvents);
+        var first = await ingest.IngestAsync(url, "Look at the travel dates");
+        Assert.Equal(IngestStatus.Created, first.Status);
+        Assert.Equal("pine-summit-2028", first.Slug);
+        var retry = await ingest.IngestAsync(url);
+        Assert.Equal(IngestStatus.AlreadyTracked, retry.Status);
+        Assert.Single(api.UpsertedEvents);
+        var repeatPlan = await ingest.PrepareAsync(url, null, null);
+        Assert.Equal(IngestStatus.AlreadyTracked, repeatPlan.Result.Status);
+        Assert.Null(repeatPlan.Facts);
+        Assert.Equal((await api.GetEventAsync(first.Slug!))!.ETag, repeatPlan.ExpectedETag);
+        var scheduled = new DiscoveryAgent(new ExtractionChatClient(output), api,
+            [new StubSourceAdapter(DiscoveryCandidate.ForPage(new SourcePage(url, SourceSeenOn.Direct, "Call now open")))],
+            options, Options.Create(new SearchOptions()), NullLogger<DiscoveryAgent>.Instance);
+        var repeated = await scheduled.RunAsync();
+        Assert.Empty(repeated.Changed);
+        Assert.Single(api.UpsertedEvents);
+    }
+
+    [Fact]
+    public async Task Both_ingest_paths_return_review_before_an_ambiguous_edition_can_be_changed()
+    {
+        const string url = "https://organizer.test/cfp";
+        var row = Event("legacy-a", EventCategory.Monitor) with { Name = "Pine Summit 2028", ETag = "\"one\"", CfpUrl = url };
+        var api = new RecordingApiClient(row, row with { Slug = "legacy-b", ETag = "\"two\"" });
+        var options = Options.Create(new DiscoveryOptions());
+        using var http = new HttpClient(new PageHandler());
+        const string output = """{"isEvent":true,"eventName":"Pine Summit 2028","cfpStatus":"Open","confidence":9}""";
+        var ingest = new EventIngestor(http, new ExtractionChatClient(output), api, options, NullLogger<EventIngestor>.Instance);
+        var ambiguous = await ingest.IngestAsync(url);
+        Assert.Equal(IngestStatus.NeedsReview, ambiguous.Status);
+        Assert.Equal(new[] { "legacy-a", "legacy-b" }, ambiguous.CandidateSlugs);
+        var stale = await ingest.IngestReviewedAsync(url, null, new("legacy-a", "\"old\""));
+        Assert.Equal(IngestStatus.NeedsReview, stale.Status);
+        var ambiguousPlan = await ingest.PrepareAsync(url, null, null);
+        Assert.Null(ambiguousPlan.Facts);
+        Assert.Null(ambiguousPlan.ExpectedETag);
+        var selectedPlan = await ingest.PrepareAsync(url, null, new(row.Slug, row.ETag!));
+        Assert.Equal(IngestStatus.Updated, selectedPlan.Result.Status);
+        Assert.Equal(row.Slug, selectedPlan.Facts!.Slug);
+        Assert.Equal(row.ETag, selectedPlan.ExpectedETag);
+        var scheduled = new DiscoveryAgent(new ExtractionChatClient(output), api,
+            [new StubSourceAdapter(DiscoveryCandidate.ForPage(new SourcePage(url, SourceSeenOn.Direct, "Call now open")))],
+            options, Options.Create(new SearchOptions()), NullLogger<DiscoveryAgent>.Instance);
+        Assert.Equal(1, (await scheduled.RunAsync()).Funnel.Dropped["edition_needs_review"]);
+        Assert.Empty(api.UpsertedEvents);
+        var confirmed = await ingest.IngestReviewedAsync(url, null, new(row.Slug, row.ETag!));
+        Assert.Equal(IngestStatus.Updated, confirmed.Status);
+        Assert.Equal(row.Slug, Assert.Single(api.UpsertedEvents).Slug);
+    }
+
+    [Fact]
+    public async Task Recheck_uses_one_existing_extraction_slot_and_only_writes_availability()
+    {
+        var year = DateTimeOffset.UtcNow.Year + 1;
+        var row = Event("stable", EventCategory.Monitor) with
+        {
+            Name = $"Pine Summit {year}", CfpUrl = "https://organizer.test/cfp", EventUrl = "https://organizer.test",
+            Format = EventFormat.InPerson, Notes = "Prior history", ETag = "\"old\"",
+        };
+        var board = new OpportunityFixture(new OpportunityRecord { Event = row, ETag = row.ETag! });
+        var api = new RecordingApiClient(row);
+        using var http = new HttpClient(new PageHandler());
+        var otherPage = DiscoveryCandidate.ForPage(new SourcePage("https://other.test/cfp", SourceSeenOn.Manual, "Other"));
+        var output = $$"""{"isEvent":true,"eventName":"Pine Summit {{year}}","eventUrl":"https://organizer.test","isOrganizerPage":true,"cfpStatus":"Open","cfpEvidenceText":"Call now open","format":"Virtual","confidence":9}""";
+        var chat = new ExtractionChatClient(output);
+        var agent = new DiscoveryAgent(chat, api, [new StubSourceAdapter(otherPage)],
+            Options.Create(new DiscoveryOptions { MaxTargetsPerRun = 1, MaxCfpRechecksPerRun = 10 }),
+            Options.Create(new SearchOptions()), NullLogger<DiscoveryAgent>.Instance, rechecks: new(http, board));
+        var result = await agent.RunAsync();
+        Assert.Equal(1, result.Funnel.Dropped["extraction_budget"]);
+        Assert.Equal(1, chat.Calls);
+        var updated = Assert.Single(api.UpsertedEvents);
+        Assert.True(CfpAvailability.IsConfirmedOpen(updated, DateTimeOffset.UtcNow));
+        Assert.Equal(EventFormat.InPerson, updated.Format);
+        Assert.Equal(row.Notes, updated.Notes);
+        Assert.Equal(row.StatusDetail, updated.StatusDetail);
+    }
+
+    [Fact]
+    public async Task Targeted_recheck_cannot_create_a_mismatched_edition_or_verify_an_aggregator()
+    {
+        var year = DateTimeOffset.UtcNow.Year + 1;
+        var row = Event("stable", EventCategory.Monitor) with { Name = $"Pine Summit {year}", CfpUrl = "https://listings.test/pine" };
+        var board = new OpportunityFixture(new OpportunityRecord { Event = row });
+        using var http = new HttpClient(new PageHandler());
+        var api = new RecordingApiClient(row);
+        foreach (var output in new[]
+        {
+            $$"""{"isEvent":true,"eventName":"Pine Summit {{year}}","cfpStatus":"Open","isOrganizerPage":false,"cfpEvidenceText":"Call now open","eventUrl":"https://organizer.test","confidence":9}""",
+            $$"""{"isEvent":true,"eventName":"Pine Summit {{year+1}}","cfpStatus":"Open","isOrganizerPage":true,"cfpEvidenceText":"Call now open","eventUrl":"https://listings.test","confidence":9}""",
+        })
+        {
+            var agent = new DiscoveryAgent(new ExtractionChatClient(output), api, [], Options.Create(new DiscoveryOptions()),
+                Options.Create(new SearchOptions()), NullLogger<DiscoveryAgent>.Instance, rechecks: new(http, board));
+            Assert.Equal(1, (await agent.RunAsync()).Funnel.Dropped["recheck_unconfirmed"]);
+        }
+        Assert.Empty(api.UpsertedEvents);
+    }
+
+    [Fact]
+    public async Task Unannounced_deferred_edition_is_discovered_only_when_its_series_year_and_organizer_are_confirmed()
+    {
+        var year = DateTimeOffset.UtcNow.Year;
+        var row = Event("stable", EventCategory.Pass) with { Name = $"Pine Summit {year}", EventUrl = "https://organizer.test/pine" };
+        var owner = new OpportunityRecord { Event = row, UserStatus = OpportunityStatus.NotPursuing, RevisitYear = year + 1 };
+        var board = new OpportunityFixture(owner);
+        using var http = new HttpClient(new PageHandler());
+        var api = new RecordingApiClient(row);
+        var output = $$"""{"isEvent":true,"eventName":"Pine Summit {{year+1}}","cfpStatus":"Open","isOrganizerPage":true,"cfpEvidenceText":"Call now open","eventUrl":"https://organizer.test/pine","confidence":9}""";
+        var agent = new DiscoveryAgent(new ExtractionChatClient(output), api, [], Options.Create(new DiscoveryOptions()),
+            Options.Create(new SearchOptions()), NullLogger<DiscoveryAgent>.Instance, rechecks: new(http, board));
+        var report = await agent.RunAsync();
+        Assert.True(Assert.Single(report.Changed).IsNew);
+        var upcoming = Assert.Single(api.UpsertedEvents);
+        Assert.NotEqual(row.Slug, upcoming.Slug);
+        Assert.Equal(RevisitState.Open, Assert.Single(OpportunityRevisits.Find([owner, new() { Event = upcoming }], DateTimeOffset.UtcNow)).State);
     }
 
     // --- ClassifyDrop --------------------------------------------------------
@@ -244,15 +376,26 @@ public class DiscoveryAgentTests
             => Task.FromResult<IReadOnlyList<DiscoveryCandidate>>([candidate]);
     }
 
-    private sealed class ThrowingChatClient : IChatClient
+    private sealed class PageHandler : HttpMessageHandler
     {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("Call now open") });
+    }
+
+    private sealed class ExtractionChatClient(string? output = null) : IChatClient
+    {
+        public int Calls { get; private set; }
         public ChatClientMetadata Metadata { get; } = new("fake", new Uri("https://fake.invalid"), "fake-model");
 
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
             CancellationToken cancellationToken = default)
-            => throw new InvalidOperationException("Extraction should not run for invalid candidates.");
+        {
+            Calls++;
+            return output is not null ? Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, output)))
+                : throw new InvalidOperationException("Extraction should not run for invalid candidates.");
+        }
 
         public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> messages,
@@ -265,19 +408,31 @@ public class DiscoveryAgentTests
         public void Dispose() { }
     }
 
-    private sealed class RecordingApiClient : ISpeakerPipelineApiClient
+    private sealed class OpportunityFixture(params OpportunityRecord[] board) : IOpportunityApiClient
+    {
+        public Task<IReadOnlyList<OpportunityRecord>> GetOpportunitiesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityRecord>>(board);
+        public Task<OpportunityRecord?> GetOpportunityAsync(string slug, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<OpportunityHistoryEntry>> GetOpportunityHistoryAsync(string slug, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<OpportunityHistoryEntry>> GetOpportunityFeedbackAsync(int limit = 20, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<OpportunityRecord> ApplyOpportunityActionAsync(string slug, OpportunityActionRequest request, string expectedETag, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<OpportunityRecord> PostOpportunityDecisionAsync(OpportunityScoringRequest request, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class RecordingApiClient(params EventRecord[] initial) : ISpeakerPipelineApiClient
     {
         public List<EventRecord> UpsertedEvents { get; } = [];
+        private readonly Dictionary<string, EventRecord> stored = initial.ToDictionary(e => e.Slug);
 
         public Task<IReadOnlyList<EventRecord>> GetEventsAsync(IReadOnlyList<EventCategory>? categories = null, TimeSpan? deadlineWindow = null, CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<EventRecord>>([]);
+            => Task.FromResult<IReadOnlyList<EventRecord>>([.. stored.Values]);
 
-        public Task<EventRecord?> GetEventAsync(string slug, CancellationToken ct = default) => Task.FromResult<EventRecord?>(null);
+        public Task<EventRecord?> GetEventAsync(string slug, CancellationToken ct = default) => Task.FromResult(stored.GetValueOrDefault(slug));
 
         public Task<EventRecord> UpsertEventAsync(EventRecord record, CancellationToken ct = default)
         {
             UpsertedEvents.Add(record);
-            return Task.FromResult(record);
+            stored[record.Slug] = record with { ETag = Guid.NewGuid().ToString() };
+            return Task.FromResult(stored[record.Slug]);
         }
 
         public Task<IReadOnlyList<SubmissionRecord>> GetSubmissionsForEventAsync(string eventSlug, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<SubmissionRecord>>([]);

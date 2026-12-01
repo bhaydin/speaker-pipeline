@@ -32,6 +32,8 @@ public sealed class DiscoveryOptions
 
     /// <summary>Max source pages processed per run — keeps a run bounded and token-frugal.</summary>
     public int MaxTargetsPerRun { get; set; } = 25;
+    /// <summary>Maximum tracked organizer pages to recheck within MaxTargetsPerRun.</summary>
+    public int MaxCfpRechecksPerRun { get; set; } = 3;
 }
 
 /// <summary>A single page the discovery agent monitors.</summary>

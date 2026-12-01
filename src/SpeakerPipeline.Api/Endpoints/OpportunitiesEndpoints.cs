@@ -31,6 +31,8 @@ public static class OpportunitiesEndpoints
         group.MapGet("{slug}/history", async (string slug, IServiceProvider services, CancellationToken ct) => Results.Ok(await services.GetRequiredService<IOpportunityRepository>().GetHistoryAsync(slug, ct)));
         group.MapPost("{slug}/actions", async (string slug, OpportunityActionRequest request, HttpContext context, IServiceProvider services, CancellationToken ct) =>
         {
+            if (request.Action == OpportunityAction.RecordLead)
+                return Results.BadRequest(new { error = "Lead history is recorded by URL intake." });
             var etag = context.Request.Headers.IfMatch.ToString();
             if (string.IsNullOrWhiteSpace(etag) || etag == "*") return Results.Problem("An exact If-Match header is required.", statusCode: 428);
             if (string.IsNullOrWhiteSpace(request.IdempotencyKey)) return Results.Problem("An idempotency key is required.", statusCode: 428);

@@ -1,7 +1,56 @@
 # Speaker Pipeline — Go-Forward Plan (v2)
 
-_Post-audit revision, 2026-07-05. Supersedes the milestone ordering in `docs/BUILD_PLAN.md`; architecture and constraints in that document still apply._
-_This document is currently `docs/BUILD_PLAN.GO_FORWARD.md` (rename/move to `docs/GO_FORWARD.md` if you want it to be canonical)._
+_Current priority updated 2026-11-30. The July audit and phases below record the earlier delivery sequence. The architecture and constraints in [BUILD_PLAN.md](BUILD_PLAN.md) still apply._
+
+## Next implementation priority — Speaker Pipeline in ChatGPT
+
+Deliver a private Speaker Pipeline plugin for ordinary ChatGPT conversations and the **Conference Planning** project. The first release covers the read and write workflows below and brings the existing inventory into the live pipeline for day-to-day use.
+
+The target workspace is Personal Pro. Use a private Site-hosted MCP plugin with the existing Azure pipeline API and the personal Microsoft owner identity. See the [connection and release runbook](chatgpt-planning.md).
+
+### First-release workflows
+
+| Request in chat or voice | Expected behavior |
+| --- | --- |
+| “What's open in the next two weeks?” | Search live opportunities and show confirmed open CFPs with deadlines, time zones, board status and organizer links. Label unknown or rolling cutoffs and flag conflicting deadline evidence. |
+| “Help me work through my backlog.” | Filter and sort by owner priority, status and deadline. Show why a lead is on the board and surface its notes, proposed talk angle and next action. |
+| “Make this priority 1 and use the agent evals talk.” | Save an owner priority and proposed talk angle that are visible in both chat and the dashboard. Keep an unranked option and preserve the pipeline's separate recommendation. |
+| “Pass on this edition because the travel is too far.” | Move the identified edition to Not pursuing, record the owner's reason and show the saved result. Use permanent suppression only when explicitly requested. |
+| “Let's do this next year.” | Defer the current edition and record the target year or edition. Keep the revisit visible on the backlog while dates are unknown and surface it when the next CFP opens. Preserve the current edition's history. |
+| “Add this CFP from its URL.” | Use the existing ingestion path. Identify the event edition, extract the dates and CFP details, check for a duplicate and report whether the lead was added, matched or needs review. |
+| “Save this note,” “I'm drafting it,” or “I submitted this talk.” | Save notes and update the applicable backlog state. Record a factual per-talk submission or outcome when explicitly confirmed and the required details are present. Preserve the distinction between intent and an actual submission. |
+
+Support typed requests, dictation and conversational [ChatGPT Voice Live](https://help.openai.com/en/articles/20001274-chatgpt-voice) where the connection is available. Voice requests use the same tools and validation. If ChatGPT requires approval on web or mobile, complete it on screen. Verify Voice Live with this particular plugin in the target workspace during the first release.
+
+### Connection and shared state
+
+- Provide a private, authenticated MCP endpoint through the existing API boundary. Use the current `/v1/opportunities` model and API clients for reads and writes. Reuse the local [MCP adapter](../src/SpeakerPipeline.Mcp/README.md) and ingestion code where applicable. Follow the [API boundary ADR](adr/0001-consumers-reach-data-through-the-api.md).
+- Install the private Site plugin in the Personal Pro workspace that contains Conference Planning. Link the existing Microsoft dashboard owner using the account chooser. Verify that the owner can save a change through the plugin and that a different Microsoft account is denied. [Hosting a plugin with ChatGPT Sites](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
+- Keep board updates, priorities, notes and follow-ups in one authoritative pipeline. Resolve ambiguous names or editions before writing. Carry the owner identity into the audit record and use the API's concurrency and idempotency protections for retried or stale requests.
+
+### One-time inventory reconciliation
+
+- Start with the private planning workbook and the reconciliation against the live pipeline. Use the workbook as the baseline for owner priorities, talk angles, decisions and historical coverage. Include workbook-only leads and retain genuine new pipeline leads absent from the workbook.
+- Preserve recorded owner passes, deferrals, engagements and newer explicit decisions. Flag genuine conflicts where the chronology or intent is unclear. Treat a closed CFP, an automated recommendation and an owner decline as distinct facts. Keep closed and declined history searchable.
+- Match by event edition using organizer URLs, dates, location and confirmed aliases. Preview additions and updates, resolve ambiguous matches, and verify retained data and repeatability before applying the import. Keep the source workbook and real records out of Git.
+
+### Implementation order for the first release
+
+| Order | Deliverable | Verification |
+| --- | --- | --- |
+| 1 | Extend the opportunity model, shared storage, API and dashboard with owner priorities, notes, talk angles, edition decisions and next-year follow-ups. Record confirmed submissions against a specific talk. | A dashboard edit is visible through the API. Stale and repeated writes preserve the saved decision and its history. |
+| 2 | Reuse edition matching and organizer evidence for manual URL intake and scheduled discovery. Add backlog, open-CFP, history and revisit queries. | A rolling URL can identify a later edition. An ambiguous match requires a choice. Repeating a completed intake returns its original result. |
+| 3 | Expose the workflows through the private Site plugin and add Microsoft account selection. Build the private import preview and recovery tools alongside the API. | Verify owner and wrong-account cases, replay and recovery using synthetic data, and preview the private workbook against the live board. |
+| 4 | Promote the tested API and Functions packages through the existing release workflow, publish the matching private Site, then apply reviewed inventory changes from a fresh frozen backup. | Verify a real plugin write in the dashboard, all retained records, repeatability, and recovery evidence. Keep unresolved workbook rows for review. |
+| 5 | Test ordinary and project chats on the owner's Personal Pro account. Add the instructions to Conference Planning after those checks pass. | Complete the typed, dictated and Voice Live acceptance scenarios below. |
+
+### Release acceptance
+
+1. In a new ordinary chat and a new Conference Planning chat, sign in as the owner and verify the open CFP list, deadlines and board statuses against the dashboard.
+2. Verify spoken lookup and a spoken backlog update through Voice Live on the intended surface. Verify typed and dictated requests as well, including any on-screen approval ChatGPT presents.
+3. Set priority and a talk angle, decline an edition, schedule a revisit, save a note, add a lead from a URL and record a confirmed submission. Verify each result in the dashboard or API. Test an ambiguous match, duplicate URL, stale write and retry with controlled records.
+4. Reconcile the import preview against both sources, verify a repeat run creates no duplicates, and confirm owner decisions and new leads remain visible after import.
+5. Update the Conference Planning project's instructions once the connection and end-to-end checks pass.
 
 ---
 
@@ -17,11 +66,11 @@ The observed symptoms — "not picking up new engagements" and "recommendations 
 | RC2 | Whole-page regex strip + 12K char cap starves the extractor; sub-floor candidates dropped silently | `WatchlistSource.Normalize()`, `MinConfidence` | Real events discarded invisibly; system looks dead |
 | RC3 | Scoring prompt receives event + talks only — no committed engagements, blackouts, or load | `ScoringRubric.BuildUserPrompt()` | Rubric demands calendar/congestion awareness the model cannot have; verdicts feel arbitrary |
 
-**Strategic conclusion:** do not broaden the agent surface. Fix discovery fuel (Phase A) and scoring context (Phase B), then resume the original Milestone 4 (Phase C).
+**July sequencing:** Improve discovery (Phase A) and scoring context (Phase B), then resume the original Milestone 4 (Phase C).
 
 ---
 
-## 2. Phase A — Fix the fuel line  _(priority 1, ~3–4 evenings)_
+## 2. Phase A — Fix the fuel line  _(July estimate: 3–4 evenings)_
 
 ### A1. Structured-feed adapter: confs.tech  _(highest signal, zero fragility)_
 
@@ -107,9 +156,9 @@ The observed symptoms — "not picking up new engagements" and "recommendations 
 
 ---
 
-## 6. Feature-set lock
+## 6. July feature scope
 
-**In scope (locked):** structured feeds (confs.tech), manual URL ingestion (MCP + Telegram), funnel/quarantine visibility, context-aware scoring, re-score triggers, blackout/calendar conflict engine, digest + urgent notifications, evals as change-gate.
+**July scope:** structured feeds (confs.tech), manual URL ingestion (MCP + Telegram), funnel/quarantine visibility, context-aware scoring, re-score triggers, blackout/calendar conflict engine, digest + urgent notifications, evals as change-gate.
 
 **Explicitly out (unchanged from v1):** CFP submission automation; WhatsApp; automated AI-memory export (monthly reminder + MCP injection instead); per-site scraping frameworks; anything that couples state or identity to the Concurrency tenant.
 

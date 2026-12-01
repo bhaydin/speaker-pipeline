@@ -21,6 +21,10 @@ public sealed record ExtractedEvent
     public DateTimeOffset? EventEndDate { get; init; }
     public CfpStatus CfpStatus { get; init; } = CfpStatus.Unknown;
     public DateTimeOffset? CfpDeadline { get; init; }
+    public CfpDeadlinePrecision DeadlinePrecision { get; init; }
+    public string? DeadlineText { get; init; }
+    public bool IsOrganizerPage { get; init; }
+    public string? CfpEvidenceText { get; init; }
     public string? CfpUrl { get; init; }
     public string? EventUrl { get; init; }
     public IReadOnlyList<Lane> FocusFit { get; init; } = [];
@@ -28,6 +32,9 @@ public sealed record ExtractedEvent
 
     /// <summary>0–10 — the model's confidence that the extracted facts are correct.</summary>
     public int Confidence { get; init; }
+
+    public EditionCandidate Edition(string? sourceUrl) =>
+        new(EventName, EventStartDate, Location, EventUrl, CfpUrl, sourceUrl);
 }
 
 /// <summary>What the discovery agent did with one source page.</summary>

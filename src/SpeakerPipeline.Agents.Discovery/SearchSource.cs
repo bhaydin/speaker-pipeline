@@ -47,26 +47,19 @@ public sealed class SearchSource(
         {
             try
             {
-                using var resp = await http.GetAsync(hit.Url, ct);
-                if (!resp.IsSuccessStatusCode)
-                {
-                    diagnostics?.Add("search-pages", $"http_{(int)resp.StatusCode}");
-                    logger.LogWarning("Search candidate degraded: {Url} -> {Status}", hit.Url, (int)resp.StatusCode);
-                    continue;
-                }
-
-                var html = await resp.Content.ReadAsStringAsync(ct);
+                var (url, html) = await PublicEventPage.FetchAsync(http, new Uri(hit.Url), ct);
                 candidates.Add(DiscoveryCandidate.ForPage(new SourcePage(
-                    hit.Url,
-                    UrlCanonicalizer.InferSource(hit.Url),
+                    url.AbsoluteUri,
+                    UrlCanonicalizer.InferSource(url.AbsoluteUri),
                     WatchlistSource.Normalize(html),
                     DiscoveredVia: hit.Query,
                     MinConfidence: _options.MinConfidenceScore)));
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                diagnostics?.Add("search-pages", "fetch_failed");
-                logger.LogWarning(ex, "Search candidate failed to fetch: {Url}", hit.Url);
+                var code = ex is HttpRequestException { StatusCode: { } status } ? $"http_{(int)status}" : "fetch_failed";
+                diagnostics?.Add("search-pages", code);
+                logger.LogWarning("Search candidate page unavailable ({Code}).", code);
             }
         }
 

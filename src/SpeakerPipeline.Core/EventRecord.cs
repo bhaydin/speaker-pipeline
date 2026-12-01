@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SpeakerPipeline.Core;
 
 /// <summary>
@@ -24,6 +26,12 @@ public sealed record EventRecord
     /// the fetched page; <c>RevalidateLive</c> when sources conflict.
     /// </summary>
     public CfpStatus? CfpStatus { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CfpEvidenceRecord? CfpEvidence { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? EditionNameAliases { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? EditionSourceUrls { get; init; }
 
     public string? EventUrl { get; init; }
     public string? Location { get; init; }

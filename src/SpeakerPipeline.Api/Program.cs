@@ -27,6 +27,12 @@ builder.Services.AddSpeakerPipelineStorage(builder.Configuration, builder.Enviro
 builder.Services.AddPipelineMaintenanceStorage(builder.Configuration);
 builder.Services.AddSpeakerPipelineAuth(builder.Configuration, builder.Environment);
 builder.Services.AddDashboardAuthentication(builder.Configuration, builder.Environment);
+if (builder.Configuration.GetValue<bool>("Planning:Enabled"))
+{
+    builder.Services.AddPlanningAuthentication(builder.Configuration);
+    builder.Services.AddHttpClient("planning-ingest", c => c.Timeout = TimeSpan.FromSeconds(60))
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+}
 builder.Services.AddPipelineOperations(builder.Configuration);
 builder.Services.AddCatalogStorage(builder.Configuration);
 builder.Services.AddSpeakerPipelineObservability(builder.Configuration, builder.Environment);
@@ -80,9 +86,11 @@ app.MapNotificationsApi();
 app.MapMaintenanceApi();
 app.MapOpportunitiesApi();
 app.MapOpportunityMigrationApi();
+app.MapInventoryApi();
 app.MapCatalogApi();
 app.MapOperationsApi();
 app.MapDashboard();
+if (app.Configuration.GetValue<bool>("Planning:Enabled")) app.MapPlanning();
 
 app.Run();
 

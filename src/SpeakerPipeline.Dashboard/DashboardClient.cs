@@ -30,6 +30,8 @@ public sealed class DashboardClient(HttpClient http)
         => await http.GetFromJsonAsync<OpportunityRecord>($"/v1/opportunities/{Uri.EscapeDataString(slug)}", Json);
     public async Task<IReadOnlyList<OpportunityHistoryEntry>> GetHistoryAsync(string slug)
         => await http.GetFromJsonAsync<List<OpportunityHistoryEntry>>($"/v1/opportunities/{Uri.EscapeDataString(slug)}/history", Json) ?? [];
+    public async Task<IReadOnlyList<SubmissionRecord>> GetSubmissionsAsync(string slug)
+        => await http.GetFromJsonAsync<List<SubmissionRecord>>($"/v1/events/{Uri.EscapeDataString(slug)}/submissions", Json) ?? [];
     public async Task<CatalogSnapshot> GetCatalogAsync()
         => await http.GetFromJsonAsync<CatalogSnapshot>("/v1/catalog", Json) ?? new();
 
@@ -68,6 +70,8 @@ public sealed class DashboardClient(HttpClient http)
             throw new DashboardConflictException("This opportunity changed elsewhere. Its latest state has been loaded; review it before trying again.");
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new InvalidOperationException("Your session has expired or access was denied. Sign in again.");
+        if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout)
+            throw new HttpRequestException("The command result could not be confirmed.", null, response.StatusCode);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException(response.StatusCode == HttpStatusCode.BadRequest
                 ? "Choose a reason for this change and check the fields before trying again."

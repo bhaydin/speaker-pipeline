@@ -1,0 +1,57 @@
+<section class="detail-section">
+    <h3>Your backlog plan</h3>
+    <fieldset disabled="@Busy" class="owner-plan">
+        <label>Your priority <input type="number" min="1" step="1" @bind="rank" placeholder="Unranked (1 is highest)" /></label>
+        <label>Proposed talk or angle <textarea rows="2" maxlength="2000" @bind="angle" @bind:event="oninput"></textarea></label>
+        <label>Your next action <textarea rows="2" maxlength="2000" @bind="nextAction" @bind:event="oninput"></textarea></label>
+        <button class="button secondary" disabled="@(!PlanEdited || rank is <= 0)" @onclick="SavePlan">Save plan</button>
+        <label>Note to append <textarea rows="2" maxlength="8000" @bind="addition" @bind:event="oninput"></textarea></label>
+        <button class="button secondary" disabled="@string.IsNullOrWhiteSpace(addition)" @onclick="AppendNote">Add note</button>
+        @if (!Opportunity.DoNotResurface)
+        {
+            @if (Opportunity.DeclineReason is { } reason) { <p>Passed on this edition · @reason</p> }
+            <label>Reason to pass on this edition <textarea rows="2" maxlength="8000" @bind="declineReason" @bind:event="oninput"></textarea></label>
+            <button class="button secondary" disabled="@string.IsNullOrWhiteSpace(declineReason)" @onclick="Decline">Pass on this edition</button>
+            <label>Revisit in <input type="number" min="1" max="9999" @bind="year" /></label>
+            <button class="button secondary" disabled="@(year is null || year == Opportunity.RevisitYear)" @onclick="Defer">Schedule revisit</button>
+            @if (Opportunity.RevisitYear is { } scheduled)
+            {
+                <button class="text-button" @onclick="CancelRevisit">Cancel @scheduled follow-up</button>
+            }
+        }
+    </fieldset>
+</section>
+@code {
+    [Parameter, EditorRequired] public OpportunityRecord Opportunity { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<OpportunityActionRequest> OnAction { get; set; }
+    private OpportunityRecord? loaded;
+    private int? rank, year;
+    private string angle = "", nextAction = "", addition = "", declineReason = "";
+    private bool PlanEdited => rank != Opportunity.OwnerPriority || angle != (Opportunity.ProposedTalkAngle ?? "") ||
+        nextAction != (Opportunity.OwnerNextAction ?? "");
+
+    protected override void OnParametersSet()
+    {
+        if (loaded?.Slug == Opportunity.Slug && loaded.ETag == Opportunity.ETag) return;
+        loaded = Opportunity;
+        rank = Opportunity.OwnerPriority;
+        angle = Opportunity.ProposedTalkAngle ?? "";
+        nextAction = Opportunity.OwnerNextAction ?? "";
+        year = Opportunity.RevisitYear ?? ((EditionResolver.EditionYear(Opportunity.Event) ?? DateTime.Today.Year) + 1);
+        addition = declineReason = "";
+    }
+
+    private Task SavePlan() => OnAction.InvokeAsync(new OpportunityActionRequest
+    {
+        Action = OpportunityAction.SetOwnerPlan,
+        OwnerPriority = rank == Opportunity.OwnerPriority ? null : rank,
+        ClearOwnerPriority = rank is null && Opportunity.OwnerPriority.HasValue,
+        ProposedTalkAngle = angle == (Opportunity.ProposedTalkAngle ?? "") ? null : angle,
+        OwnerNextAction = nextAction == (Opportunity.OwnerNextAction ?? "") ? null : nextAction,
+    });
+    private Task AppendNote() => OnAction.InvokeAsync(new OpportunityActionRequest { Action = OpportunityAction.AppendNote, Note = addition });
+    private Task Decline() => OnAction.InvokeAsync(new OpportunityActionRequest { Action = OpportunityAction.DeclineEdition, Note = declineReason });
+    private Task Defer() => OnAction.InvokeAsync(new OpportunityActionRequest { Action = OpportunityAction.DeferEdition, TargetYear = year });
+    private Task CancelRevisit() => OnAction.InvokeAsync(new OpportunityActionRequest { Action = OpportunityAction.CancelRevisit });
+}

@@ -27,7 +27,7 @@ public static class ServiceCollectionExtensions
         {
             c.Timeout = TimeSpan.FromSeconds(20);
             c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
-        });
+        }).ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
         services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<WatchlistSource>());
 
         // Targeted search-discovery. Provider-neutral (ISearchAdapter); Google
@@ -41,7 +41,7 @@ public static class ServiceCollectionExtensions
         {
             c.Timeout = TimeSpan.FromSeconds(20);
             c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
-        });
+        }).ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
         services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<SearchSource>());
 
         // confs.tech structured feed. Config-driven filters; no-ops when
@@ -57,13 +57,16 @@ public static class ServiceCollectionExtensions
         });
         services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<ConfsTechSource>());
 
+        services.AddHttpClient<TrackedCfpRechecks>(c => c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0"))
+            .ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
         services.AddTransient(sp => new DiscoveryAgent(
             sp.GetRequiredKeyedService<IChatClient>(DiscoveryChatClientExtensions.DiscoveryClientKey),
             sp.GetRequiredService<ISpeakerPipelineApiClient>(),
             sp.GetServices<ISourceAdapter>(),
             sp.GetRequiredService<IOptions<DiscoveryOptions>>(),
             sp.GetRequiredService<IOptions<SearchOptions>>(),
-            sp.GetRequiredService<ILogger<DiscoveryAgent>>(), sp.GetRequiredService<DiscoveryDiagnostics>()));
+            sp.GetRequiredService<ILogger<DiscoveryAgent>>(), sp.GetRequiredService<DiscoveryDiagnostics>(),
+            sp.GetRequiredService<TrackedCfpRechecks>()));
 
         // Manual ingestion lane: shares the discovery extraction model + reconcile
         // primitives; fetches a single vouched-for URL at a lower floor.
@@ -71,7 +74,7 @@ public static class ServiceCollectionExtensions
         {
             c.Timeout = TimeSpan.FromSeconds(20);
             c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
-        });
+        }).ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
         services.AddTransient<IEventIngestService>(sp => new EventIngestor(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(IngestHttpClientName),
             sp.GetRequiredKeyedService<IChatClient>(DiscoveryChatClientExtensions.DiscoveryClientKey),

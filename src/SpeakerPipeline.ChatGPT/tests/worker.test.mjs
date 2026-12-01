@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../worker.js";
+
+const site = "https://private.example.org";
+const api = "https://pipeline.example.org";
+function setup() {
+  const entries = new Map();
+  const bucket = {
+    get: async key => entries.get(key),
+    head: async key => entries.get(key),
+    put: async (key, raw, opts) => {
+      if (opts?.onlyIf && entries.get(key)?.etag !== opts.onlyIf.etagMatches) return null;
+      const e = { etag: crypto.randomUUID(), customMetadata: opts?.customMetadata, raw, json: async () => JSON.parse(raw) };
+      entries.set(key, e);
+      return e;
+    },
+    delete: async keys => { for (const k of [keys].flat()) entries.delete(k); },
+  };
+  const env = { SITE_ORIGIN: site, PIPELINE_ORIGIN: api, BUCKET: bucket, ENTRA_TENANT_ID: "12345678-1234-1234-1234-123456789012",
+    ENTRA_CLIENT_ID: "synthetic-client", ENTRA_CLIENT_SECRET: "fixture-only", PLANNING_AUDIENCE: "synthetic-resource",
+    GRANT_ENCRYPTION_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url") };
+  const send = (path, method = "GET", body, user = "fixture-chat-user", source = site) => worker.fetch(new Request(site + path,
+    { method, headers: { ...(user && { "oai-authenticated-user-id": user }), Origin: source }, body: body && JSON.stringify(body) }), env);
+  const rpc = async (method, params, user) => send("/mcp", "POST", { jsonrpc: "2.0", id: 8, method, params }, user);
+  return { send, rpc, entries };
+}
+
+test("discovery distinguishes six read/write tools and rejects calls without a Site user", async () => {
+  const { rpc } = setup();
+  const discovered = await (await rpc("server/discover")).json();
+  assert.deepEqual(discovered.result.supportedVersions, ["2026-07-28"]);
+  const { result } = await (await rpc("tools/list")).json();
+  assert.equal(result.tools.length, 6);
+  assert.deepEqual(result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ["update_backlog", "add_lead_from_url", "record_submission"]);
+  assert.equal((await rpc("tools/call", { name: "list_talks", arguments: {} }, "")).status, 401);
+});
+
+test("owner linking uses account selection and PKCE, seals grants, and retries an update with identical preconditions", async t => {
+  const { send, rpc, entries } = setup();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    const url = new URL(uri);
+    if (url.hostname === "login.microsoftonline.com") {
+      assert.equal(init.body.get("grant_type"), "authorization_code");
+      assert.ok(init.body.get("code_verifier").length >= 43);
+      return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+    }
+    assert.equal(url.origin, api);
+    assert.equal(init.headers.Authorization, "Bearer fixture-access");
+    if (url.pathname.endsWith("/session")) return Response.json({ connected: true });
+    requests.push({ path: url.pathname, init });
+    return Response.json({ slug: "sample-2028", ownerPriority: 1 });
+  });
+  assert.equal((await send("/connect", "POST", undefined, "fixture-chat-user", "https://other.example.org")).status, 403);
+  const login = new URL((await send("/connect", "POST")).headers.get("location"));
+  assert.equal(login.searchParams.get("prompt"), "select_account");
+  assert.equal(login.searchParams.get("code_challenge_method"), "S256");
+  const callback = "/oauth/complete?code=fixture&state=" + login.searchParams.get("state");
+  assert.equal((await send(callback, "GET", undefined, "different-user")).status, 400);
+  assert.equal((await send(callback)).status, 303);
+  assert.equal((await send(callback)).status, 400);
+  assert.ok([...entries.values()].every(e => !e.raw.includes("fixture-refresh") && !e.raw.includes("fixture-access")));
+  const args = { action: "SetOwnerPlan", slug: "sample-2028", etag: '"one"', ownerPriority: 1 };
+  for (let i = 0; i < 2; i++) assert.equal((await (await rpc("tools/call", { name: "update_backlog", arguments: args })).json()).result.isError, false);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].init.headers["If-Match"], '"one"');
+  assert.equal(requests[0].init.headers["Idempotency-Key"], JSON.parse(requests[0].init.body).idempotencyKey);
+  const intake = { url: "https://organizer.example.org/cfp", note: "check next edition", requestId: crypto.randomUUID() };
+  const add = async args => (await (await rpc("tools/call", { name: "add_lead_from_url", arguments: args })).json()).result;
+  assert.equal((await add({ ...intake, requestId: "bad" })).isError, true);
+  await add(intake);
+  await add(intake);
+  await add({ ...intake, requestId: crypto.randomUUID(), selection: { slug: "sample-2029", eTag: '"two"' } });
+  assert.equal(requests[2].path, "/v1/planning/ingest");
+  assert.deepEqual(JSON.parse(requests[2].init.body), { url: intake.url, note: intake.note });
+  assert.deepEqual(requests[2], requests[3]);
+  assert.notEqual(requests[2].init.headers["Idempotency-Key"], requests[4].init.headers["Idempotency-Key"]);
+  assert.deepEqual(JSON.parse(requests[4].init.body).selection, { slug: "sample-2029", eTag: '"two"' });
+  assert.equal((await send("/disconnect", "POST")).status, 303);
+  assert.equal((await (await rpc("tools/call", { name: "list_talks" })).json()).result.isError, true);
+  assert.equal(requests.length, 5);
+});
+
+test("a different Microsoft account cannot link even when its token exchange succeeds", async t => {
+  const { send, rpc } = setup();
+  t.mock.method(globalThis, "fetch", async uri => new URL(uri).hostname === "login.microsoftonline.com"
+    ? Response.json({ access_token: "wrong-user", refresh_token: "renew", expires_in: 3600 }) : new Response(null, { status: 403 }));
+  const state = new URL((await send("/connect", "POST")).headers.get("location")).searchParams.get("state");
+  assert.equal((await send("/oauth/complete?code=fixture&state=" + state)).status, 403);
+  assert.match((await (await rpc("tools/call", { name: "list_talks" })).json()).result.content[0].text, /Connect your Microsoft/);
+});
+
+test("reads, confirmed submissions and stale edits use the intended owner API routes", async t => {
+  const { send, rpc } = setup();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    const url = new URL(uri);
+    if (url.hostname === "login.microsoftonline.com") return Response.json({ access_token: "test-access", refresh_token: "test-refresh", expires_in: 3600 });
+    if (url.pathname.endsWith("/session")) return Response.json({ connected: true });
+    requests.push({ url, init });
+    return url.pathname.endsWith("/actions") ? new Response(null, { status: 412 }) : Response.json({ saved: true });
+  });
+  const state = new URL((await send("/connect", "POST")).headers.get("location")).searchParams.get("state");
+  assert.equal((await send("/oauth/complete?code=test&state=" + state)).status, 303);
+  const invoke = async (name, args) => (await (await rpc("tools/call", { name, arguments: args })).json()).result;
+  await invoke("search_opportunities", { view: "open", days: 14 });
+  await invoke("get_opportunity", { slug: "sample-2028" });
+  await invoke("list_talks", {});
+  await invoke("record_submission", { slug: "sample-2028", etag: '"one"', talkSlug: "demo", status: "Submitted",
+    talkTitleUsed: "Example", abstractUsed: "Example abstract", submittedOnUtc: "2027-10-01" });
+  const conflict = await invoke("update_backlog", { slug: "sample-2028", etag: '"one"', action: "DeferEdition", targetYear: 2029 });
+  assert.equal(conflict.isError, true);
+  assert.match(conflict.content[0].text, /changed/);
+  assert.deepEqual(requests.map(r => r.url.pathname), ["/v1/planning/opportunities", "/v1/planning/opportunities/sample-2028", "/v1/planning/talks",
+    "/v1/planning/opportunities/sample-2028/submissions", "/v1/planning/opportunities/sample-2028/actions"]);
+  assert.equal(requests[0].url.searchParams.get("days"), "14");
+  assert.equal(requests[0].url.searchParams.get("view"), "open");
+  assert.equal(requests[3].init.headers["If-Match"], '"one"');
+  assert.equal(JSON.parse(requests[3].init.body).talkSlug, "demo");
+});
+
+test("disconnect during account verification prevents an old callback from linking again", async t => {
+  const { send, rpc } = setup();
+  const checking = Promise.withResolvers(), finish = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async uri => {
+    if (new URL(uri).hostname === "login.microsoftonline.com") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600 });
+    checking.resolve();
+    await finish.promise;
+    return Response.json({ connected: true });
+  });
+  const state = new URL((await send("/connect", "POST")).headers.get("location")).searchParams.get("state");
+  const callback = send("/oauth/complete?code=fixture&state=" + state);
+  await checking.promise;
+  assert.equal((await send("/disconnect", "POST")).status, 303);
+  finish.resolve();
+  assert.equal((await callback).status, 409);
+  assert.equal((await (await rpc("tools/call", { name: "list_talks" })).json()).result.isError, true);
+});

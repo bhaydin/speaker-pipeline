@@ -75,5 +75,72 @@ public sealed class OpportunityTransitionTests
             Request(OpportunityAction.SetStatus) with { Status = OpportunityStatus.Monitor }, Now).Status);
     }
     private static OpportunityActionRequest Request(OpportunityAction action) => new() { Action = action, IdempotencyKey = Guid.NewGuid().ToString("n") };
+
+    [Fact]
+    public void Tracking_a_previously_suppressed_lead_preserves_the_edition_decision()
+    {
+        var source = new OpportunityRecord { Event = Event(), UserStatus = OpportunityStatus.Dropped, DoNotResurface = true,
+            UserNotes = "Previously reviewed", PlacementSource = PlacementSource.User };
+        var lead = OpportunityTransitions.Apply(source, Request(OpportunityAction.RecordLead) with { Note = "Updated CFP URL" }, Now);
+        Assert.Equal(source.Status, lead.Status);
+        Assert.True(lead.DoNotResurface);
+        Assert.Equal(Now, lead.UserTouchedAtUtc);
+        Assert.Equal("Previously reviewed\nUpdated CFP URL", lead.UserNotes);
+        Assert.Equal(lead.UserNotes, OpportunityTransitions.Apply(lead, Request(OpportunityAction.RecordLead), Now).UserNotes);
+    }
+
+    [Fact]
+    public void Partial_owner_edits_preserve_unmentioned_fields_and_explicitly_clear_values()
+    {
+        var record = new OpportunityRecord { Event = Event(), SystemVerdict = Recommendation.Outreach };
+        var plan = Request(OpportunityAction.SetOwnerPlan) with { OwnerPriority = 1, ProposedTalkAngle = "Feedback loops", OwnerNextAction = "Ask about format" };
+        var planned = OpportunityTransitions.Apply(record, plan, Now);
+        var changed = OpportunityTransitions.Apply(planned, Request(OpportunityAction.SetOwnerPlan) with { OwnerPriority = 3 }, Now);
+        Assert.Equal("Feedback loops", changed.ProposedTalkAngle);
+        Assert.Equal(3, changed.OwnerPriority);
+        Assert.Equal("Ask about format", changed.OwnerNextAction);
+        Assert.Equal(OpportunityStatus.Outreach, changed.Status);
+        var unranked = OpportunityTransitions.Apply(changed, Request(OpportunityAction.SetOwnerPlan) with { ClearOwnerPriority = true, ProposedTalkAngle = "" }, Now);
+        Assert.Null(unranked.OwnerPriority);
+        Assert.Null(unranked.ProposedTalkAngle);
+        Assert.Equal(changed.OwnerNextAction, unranked.OwnerNextAction);
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(record, plan with { ClearOwnerPriority = true }, Now));
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(record, plan with { OwnerPriority = 0 }, Now));
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(record, Request(OpportunityAction.SetOwnerPlan), Now));
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(record, plan with { Action = OpportunityAction.Snooze7Days }, Now));
+    }
+
+    [Fact]
+    public void Edition_decline_and_deferral_keep_history_searchable_without_suppression()
+    {
+        var source = new OpportunityRecord { Event = Event() with { Name = "North Woods 2026" }, UserNotes = "First" };
+        var note = OpportunityTransitions.Apply(source, Request(OpportunityAction.AppendNote) with { Note = "Second" }, Now);
+        Assert.Equal("First\nSecond", note.UserNotes);
+        var pass = Request(OpportunityAction.DeclineEdition) with { Note = "Dates clash" };
+        var declined = OpportunityTransitions.Apply(note, pass, Now);
+        Assert.False(declined.DoNotResurface);
+        Assert.Equal("Dates clash", declined.DeclineReason);
+        Assert.Equal(OpportunityStatus.NotPursuing, (declined with { SystemVerdict = Recommendation.SubmitNow }).Status);
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(source, pass with { Note = "" }, Now));
+        var defer = Request(OpportunityAction.DeferEdition) with { TargetYear = 2027 };
+        Assert.Throws<ArgumentException>(() => OpportunityTransitions.Apply(source, defer with { TargetYear = 2026 }, Now));
+        var deferred = OpportunityTransitions.Apply(declined, defer, Now);
+        Assert.False(deferred.DoNotResurface);
+        Assert.Null(deferred.SnoozedUntilUtc);
+        Assert.Equal(2027, deferred.RevisitYear);
+        Assert.Equal(RevisitState.AwaitingEdition, Assert.Single(OpportunityRevisits.Find([deferred], Now)).State);
+        var next = new OpportunityRecord { Event = Event() with { Name = "North Woods 2027", Slug = "north-2027", CfpStatus = CfpStatus.Open,
+            CfpEvidence = new("https://example.invalid/cfp", Now, CfpStatus.Open, Now.AddDays(10), CfpDeadlinePrecision.ZonedTime, null, true) } };
+        var ready = Assert.Single(OpportunityRevisits.Find([deferred, next], Now));
+        Assert.Equal(RevisitState.Open, ready.State);
+        Assert.Equal(next.Slug, ready.Target!.Slug);
+        Assert.Equal(RevisitState.AlreadyDecided, Assert.Single(OpportunityRevisits.Find([deferred, next with
+            { UserStatus = OpportunityStatus.NotPursuing }], Now)).State);
+        Assert.Equal(RevisitState.AwaitingConfirmation, Assert.Single(OpportunityRevisits.Find([deferred, next], Now.AddDays(20))).State);
+        var duplicate = next with { Event = next.Event with { Slug = "second-north-2027" } };
+        Assert.Equal(RevisitState.NeedsReview, Assert.Single(OpportunityRevisits.Find([deferred, next, duplicate], Now)).State);
+        Assert.Null(OpportunityTransitions.Apply(deferred, Request(OpportunityAction.CancelRevisit), Now).RevisitYear);
+        Assert.Equal(OpportunityStatus.NotPursuing, deferred.Status);
+    }
     internal static EventRecord Event(EventCategory category = EventCategory.Monitor) => new() { Slug = "fictional-event", Name = "Fictional event", EventType = EventType.Conference, Category = category, Priority = Priority.Medium };
 }

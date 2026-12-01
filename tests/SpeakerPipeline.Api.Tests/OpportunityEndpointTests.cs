@@ -49,6 +49,11 @@ public sealed class OpportunityEndpointTests
         fresh.Headers.IfMatch.ParseAdd("\"revision-1\"");
         Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(fresh)).StatusCode);
         Assert.Equal(2, repository.Calls);
+        var lead = action with { Action = OpportunityAction.RecordLead };
+        using var forged = new HttpRequestMessage(HttpMethod.Post, "/v1/opportunities/fictional/actions") { Content = JsonContent.Create(lead, options: Json) };
+        forged.Headers.IfMatch.ParseAdd("\"revision-1\"");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(forged)).StatusCode);
+        Assert.Equal(2, repository.Calls);
     }
 
     [Theory]
@@ -137,12 +142,13 @@ public sealed class OpportunityEndpointTests
         Assert.Null(repository.LastAction!.ReasonCode);
     }
 
-    private sealed class ContractRepository : IOpportunityRepository
+    internal sealed class ContractRepository : IOpportunityRepository
     {
         public int Calls { get; private set; }
         public int ScoreCalls { get; private set; }
         public bool RepeatOverride { get; set; }
         public OpportunityActionRequest? LastAction { get; private set; }
+        public string? LastActor { get; private set; }
         private static readonly OpportunityRecord Current = new()
         {
             ETag = "\"revision-1\"", Event = new() { Slug = "fictional", Name = "Fictional event", EventType = EventType.Conference, Category = EventCategory.Monitor, Priority = Priority.Low, CfpUrl = "https://example.invalid/cfp", CfpStatus = CfpStatus.Open },
@@ -155,6 +161,7 @@ public sealed class OpportunityEndpointTests
         {
             Calls++;
             LastAction = request;
+            LastActor = actor;
             if (expectedETag != Current.ETag) throw new OpportunityConflictException("Refresh required", Current);
             return Task.FromResult(OpportunityTransitions.Apply(Current, request, DateTimeOffset.UtcNow));
         }

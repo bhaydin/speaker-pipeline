@@ -54,6 +54,7 @@ public static class MaintenanceServiceCollectionExtensions
             return new AzureMaintenanceStore(tables, container, target);
         });
         services.AddSingleton<IPipelineMaintenanceService, PipelineMaintenanceService>();
+        services.AddSingleton<IInventoryReconciliationService, InventoryReconciliationService>();
         return services;
     }
 }

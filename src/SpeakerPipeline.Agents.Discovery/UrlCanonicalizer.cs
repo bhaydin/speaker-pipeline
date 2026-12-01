@@ -10,27 +10,9 @@ namespace SpeakerPipeline.Agents.Discovery;
 internal static class UrlCanonicalizer
 {
     /// <summary>
-    /// Scheme + host lowercased, query and fragment dropped, trailing slash
-    /// removed. Falls back to the trimmed input when the URL doesn't parse.
+    /// Preserve event-identifying query parameters when deduplicating pages.
     /// </summary>
-    public static string Canonicalize(string? url)
-    {
-        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri))
-        {
-            return url?.Trim() ?? string.Empty;
-        }
-
-        var scheme = uri.Scheme.ToLowerInvariant();
-        var host = uri.Host.ToLowerInvariant();
-        var port = uri.IsDefaultPort ? string.Empty : $":{uri.Port}";
-        var path = uri.AbsolutePath.TrimEnd('/');
-        if (path.Length == 0)
-        {
-            path = "/";
-        }
-
-        return $"{scheme}://{host}{port}{path}";
-    }
+    public static string Canonicalize(string? url) => EditionResolver.PageKey(url) ?? string.Empty;
 
     public static bool IsSessionize(string? url)
     {

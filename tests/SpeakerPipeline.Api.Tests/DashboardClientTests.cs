@@ -10,6 +10,30 @@ namespace SpeakerPipeline.Api.Tests;
 public sealed class DashboardClientTests
 {
     [Fact]
+    public async Task A_server_failure_after_an_append_is_a_retriable_unconfirmed_outcome()
+    {
+        var item = new OpportunityRecord
+        {
+            Event = new() { Slug = "fictional-event", Name = "Fictional", EventType = EventType.Conference,
+                Category = EventCategory.Monitor, Priority = Priority.Medium }, ETag = "\"old\"",
+        };
+        var accepted = item with { UserNotes = "One note", ETag = "\"accepted\"" };
+        var attempts = 0;
+        using var handler = new CallbackHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get) return Json(accepted);
+            Assert.Equal("append-once", Assert.Single(request.Headers.GetValues("Idempotency-Key")));
+            Assert.Equal(item.ETag, Assert.Single(request.Headers.GetValues("If-Match")));
+            return ++attempts == 1 ? new HttpResponseMessage(HttpStatusCode.BadGateway) : Json(accepted);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new("https://example.invalid") };
+        var client = new DashboardClient(http);
+        var command = new OpportunityActionRequest { Action = OpportunityAction.AppendNote, Note = "One note", IdempotencyKey = "append-once" };
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.ActAsync(item, command));
+        Assert.Equal("One note", (await client.ActAsync(item, command)).UserNotes);
+        Assert.Equal(2, attempts);
+    }
+    [Fact]
     public async Task Successful_action_refreshes_current_state_instead_of_rendering_an_older_replay_receipt()
     {
         var original = new OpportunityRecord

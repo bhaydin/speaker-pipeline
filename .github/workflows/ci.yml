@@ -68,6 +68,17 @@ jobs:
       - name: Restore
         run: dotnet restore SpeakerPipeline.slnx
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify private ChatGPT tool and account flows
+        run: node --test src/SpeakerPipeline.ChatGPT/tests/*.test.mjs
+
+      - name: Verify owner identity provisioning contract
+        shell: pwsh
+        run: ./scripts/tests/configure-planning-identity.tests.ps1
+
       - name: Build
         run: dotnet build SpeakerPipeline.slnx --configuration Release --no-restore
 
@@ -104,9 +115,10 @@ jobs:
           mkdir -p release
           (cd publish/api && zip -qr ../../release/api.zip .)
           (cd publish/functions && zip -qr ../../release/functions.zip .)
+          (cd src/SpeakerPipeline.ChatGPT && zip -q ../../release/planning-site.zip worker.js build.mjs package.json tests/*.test.mjs)
           cp infra/functions.settings.json release/functions.settings.json
           jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sha: $sha, ciRunId: $run}' > release/release.json
-          (cd release && sha256sum api.zip functions.zip functions.settings.json release.json > SHA256SUMS)
+          (cd release && sha256sum api.zip functions.zip planning-site.zip functions.settings.json release.json > SHA256SUMS)
 
       - name: Retain immutable deployment and rollback packages
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
