@@ -39,16 +39,15 @@ const digest = async value => b64(await crypto.subtle.digest("SHA-256", encoder.
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object"
   ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
 
-async function seal(env, user, value) {
+async function seal(env, context, value) {
   const key = await crypto.subtle.importKey("raw", decode(env.GRANT_ENCRYPTION_KEY), "AES-GCM", false, ["encrypt"]);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(user) }, key, encoder.encode(JSON.stringify(value)));
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(context) }, key, encoder.encode(JSON.stringify(value)));
   return JSON.stringify({ iv: b64(iv), data: b64(ciphertext) });
 }
-async function unseal(env, user, object) {
-  const { iv, data } = await object.json();
+async function unseal(env, context, { iv, data }) {
   const key = await crypto.subtle.importKey("raw", decode(env.GRANT_ENCRYPTION_KEY), "AES-GCM", false, ["decrypt"]);
-  const value = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(iv), additionalData: encoder.encode(user) }, key, decode(data));
+  const value = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(iv), additionalData: encoder.encode(context) }, key, decode(data));
   return JSON.parse(new TextDecoder().decode(value));
 }
 
@@ -87,7 +86,7 @@ async function completeSignIn(env, user, url) {
   const key = grantPath(user);
   const entry = await env.BUCKET.get(key);
   if (!entry) return msg("Start sign-in again from the private Site.", 400);
-  const saved = await unseal(env, user, entry);
+  const saved = await unseal(env, user, await entry.json());
   if (saved.phase !== "pending" || saved.state !== url.searchParams.get("state") || saved.expires <= Date.now() || !url.searchParams.get("code")) return msg("Sign-in was cancelled or expired. Open the Site to try again.", 400);
   const consumed = await env.BUCKET.put(key, await seal(env, user, { phase: "redeeming" }), { onlyIf: { etagMatches: entry.etag } });
   if (!consumed) return msg("This sign-in has already been used.", 409);
@@ -103,7 +102,7 @@ async function completeSignIn(env, user, url) {
 async function accessToken(env, user) {
   const key = grantPath(user), entry = await env.BUCKET.get(key);
   if (!entry) return null;
-  const saved = await unseal(env, user, entry);
+  const saved = await unseal(env, user, await entry.json());
   if (saved.phase !== "linked") return null;
   if (saved.expires > Date.now() + 60000) return saved.access;
   const renewed = await exchange(env, { grant_type: "refresh_token", refresh_token: saved.refresh });
@@ -114,7 +113,7 @@ async function accessToken(env, user) {
   }
   const winner = await env.BUCKET.get(key);
   if (winner && winner.etag !== entry.etag) {
-    const latest = await unseal(env, user, winner);
+    const latest = await unseal(env, user, await winner.json());
     if (latest.phase === "linked" && latest.expires > Date.now() + 10000) return latest.access;
   }
   return null;
@@ -177,10 +176,36 @@ async function mcp(request, env, user) {
   catch { return json({ ...envelope, result: toolResult("The planning connection is unavailable. Check the private Site connection and retry.", true) }); }
 }
 
-function landing(connected) {
+const formContext = (user, path) => "account-form:" + user + ":" + path;
+async function accountForm(env, user, path, label) {
+  const sealed = await seal(env, formContext(user, path), Date.now() + 15 * 60_000);
+  const token = b64(encoder.encode(sealed));
+  return '<form method="post" action="' + path + '"><input type="hidden" name="token" value="' + token + '"><button>' + label + '</button></form>';
+}
+async function validAccountForm(request, env, user, path) {
+  const source = request.headers.get("Origin");
+  if (source !== null && source !== "null" && source !== origin(env.SITE_ORIGIN)) return false;
+  if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/x-www-form-urlencoded") return false;
+  try {
+    const tokens = (await request.formData()).getAll("token");
+    if (tokens.length !== 1 || !/^[A-Za-z0-9_-]{1,256}$/.test(tokens[0])) return false;
+    const envelope = JSON.parse(new TextDecoder().decode(decode(tokens[0])));
+    const expires = await unseal(env, formContext(user, path), envelope);
+    return Number.isSafeInteger(expires) && expires > Date.now();
+  } catch { return false; }
+}
+const htmlHeaders = { ...safeHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://login.microsoftonline.com; base-uri 'none'" };
+function retryAccountForm() {
+  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Speaker Pipeline</title><main><p>This account form could not be verified. <a href="/">Open Speaker Pipeline</a> and try again.</p></main></html>',
+    { status: 403, headers: htmlHeaders });
+}
+async function landing(env, user) {
+  const connected = (await env.BUCKET.head(grantPath(user)))?.customMetadata?.phase === "linked";
   const label = connected ? "Microsoft account connected" : "Connect your Microsoft dashboard owner account";
-  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Speaker Pipeline</title><style>body{font:1.1rem/1.55 system-ui;color:#17263b;max-width:38rem;margin:12vh auto;padding:1.5rem}h1{font-size:2.5rem}button{font:inherit;padding:.6rem 1rem;background:#184655;color:white;border:0;border-radius:.3rem;cursor:pointer}form{margin:.8rem 0}</style><main><h1>Speaker Pipeline</h1><p>' + label + '.</p><form method="post" action="/connect"><button>' + (connected ? "Choose another Microsoft account" : "Sign in with Microsoft") + '</button></form>' + (connected ? '<p>In a ChatGPT chat or Conference Planning, select Speaker Pipeline and ask what’s open.</p><form method="post" action="/disconnect"><button>Disconnect</button></form>' : '') + '</main></html>';
-  return new Response(html, { headers: { ...safeHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://login.microsoftonline.com; base-uri 'none'" } });
+  const connect = await accountForm(env, user, "/connect", connected ? "Choose another Microsoft account" : "Sign in with Microsoft");
+  const disconnect = connected ? await accountForm(env, user, "/disconnect", "Disconnect") : "";
+  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Speaker Pipeline</title><style>body{font:1.1rem/1.55 system-ui;color:#17263b;max-width:38rem;margin:12vh auto;padding:1.5rem}h1{font-size:2.5rem}button{font:inherit;padding:.6rem 1rem;background:#184655;color:white;border:0;border-radius:.3rem;cursor:pointer}form{margin:.8rem 0}</style><main><h1>Speaker Pipeline</h1><p>' + label + '.</p>' + connect + (connected ? '<p>In a ChatGPT chat or Conference Planning, select Speaker Pipeline and ask what’s open.</p>' + disconnect : '') + '</main></html>';
+  return new Response(html, { headers: { ...htmlHeaders, "referrer-policy": "same-origin" } });
 }
 export default { async fetch(request, env) {
   const url = new URL(request.url);
@@ -189,10 +214,12 @@ export default { async fetch(request, env) {
   if (url.pathname === "/mcp" && request.method === "POST") return mcp(request, env, user);
   if (!user) return msg("Open this private Site while signed in to ChatGPT.", 401);
   try {
-    if (request.method === "GET" && url.pathname === "/") return landing((await env.BUCKET.head(grantPath(user)))?.customMetadata?.phase === "linked");
+    if (request.method === "GET" && url.pathname === "/") return await landing(env, user);
     if (request.method === "GET" && url.pathname === "/oauth/complete") return await completeSignIn(env, user, url);
-    if (request.method === "POST" && ["/connect", "/disconnect"].includes(url.pathname)) {
-      if (request.headers.get("Origin") !== origin(env.SITE_ORIGIN)) return msg("Open the account controls on this Site.", 403);
+    const accountAction = url.pathname === "/connect" || url.pathname === "/disconnect";
+    if (accountAction && request.method === "GET") return redirect(origin(env.SITE_ORIGIN) + "/");
+    if (accountAction && request.method === "POST") {
+      if (!await validAccountForm(request, env, user, url.pathname)) return retryAccountForm();
       if (url.pathname === "/connect") return await startSignIn(env, user);
       await env.BUCKET.delete(grantPath(user));
       return redirect(origin(env.SITE_ORIGIN) + "/");

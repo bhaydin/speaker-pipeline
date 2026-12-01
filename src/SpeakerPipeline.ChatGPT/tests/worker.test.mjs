@@ -21,10 +21,61 @@ function setup() {
     ENTRA_CLIENT_ID: "synthetic-client", ENTRA_CLIENT_SECRET: "fixture-only", PLANNING_AUDIENCE: "synthetic-resource",
     GRANT_ENCRYPTION_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url") };
   const send = (path, method = "GET", body, user = "fixture-chat-user", source = site) => worker.fetch(new Request(site + path,
-    { method, headers: { ...(user && { "oai-authenticated-user-id": user }), Origin: source }, body: body && JSON.stringify(body) }), env);
+    { method, headers: { ...(user && { "oai-authenticated-user-id": user }), ...(source !== null && { Origin: source }) },
+      body: body instanceof URLSearchParams ? body : JSON.stringify(body) }), env);
+  const form = async (path, user) => {
+    const home = await send("/", "GET", undefined, user);
+    const match = (await home.text()).match(new RegExp('<form method="post" action="' + path + '"><input type="hidden" name="token" value="([^"]+)">'));
+    assert.ok(match, "Missing account form for " + path);
+    return new URLSearchParams({ token: match[1] });
+  };
+  const submit = async path => send(path, "POST", await form(path));
   const rpc = async (method, params, user) => send("/mcp", "POST", { jsonrpc: "2.0", id: 8, method, params }, user);
-  return { send, rpc, entries };
+  return { send, form, submit, rpc, entries };
 }
+
+test("account links recover to the private landing page and browser forms reach the chooser", async () => {
+  const { send, form, entries } = setup();
+  for (const path of ["/connect", "/disconnect"]) {
+    const response = await send(path);
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), site + "/");
+  }
+  assert.equal(entries.size, 0);
+  const home = await send("/");
+  assert.equal(home.headers.get("referrer-policy"), "same-origin");
+  assert.equal(home.headers.get("cache-control"), "no-store");
+  for (const source of [site, null, "null"]) {
+    const response = await send("/connect", "POST", await form("/connect"), undefined, source);
+    assert.equal(response.status, 303);
+    const location = new URL(response.headers.get("location"));
+    assert.equal(location.origin, "https://login.microsoftonline.com");
+    assert.equal(location.searchParams.get("prompt"), "select_account");
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  }
+});
+
+test("invalid, mismatched and expired account forms point back to the Site without changing a grant", async t => {
+  const { send, form, entries } = setup();
+  const body = await form("/connect");
+  const denied = async response => {
+    assert.equal(response.status, 403);
+    assert.match(await response.text(), /href="\/"/);
+    assert.equal(entries.size, 0);
+  };
+  await denied(await send("/connect", "POST", body, undefined, "https://other.example.org"));
+  await denied(await send("/connect", "POST", body, "another-user", null));
+  await denied(await send("/disconnect", "POST", body, undefined, "null"));
+  await denied(await send("/connect", "POST", { token: body.get("token") }));
+  await denied(await send("/connect", "POST", new URLSearchParams()));
+  await denied(await send("/connect", "POST", new URLSearchParams({ token: "a".repeat(100) })));
+  const duplicate = new URLSearchParams(body);
+  duplicate.append("token", body.get("token"));
+  await denied(await send("/connect", "POST", duplicate));
+  const later = Date.now() + 16 * 60_000;
+  t.mock.method(Date, "now", () => later);
+  await denied(await send("/connect", "POST", body));
+});
 
 test("discovery distinguishes six read/write tools and rejects calls without a Site user", async () => {
   const { rpc } = setup();
@@ -37,7 +88,7 @@ test("discovery distinguishes six read/write tools and rejects calls without a S
 });
 
 test("owner linking uses account selection and PKCE, seals grants, and retries an update with identical preconditions", async t => {
-  const { send, rpc, entries } = setup();
+  const { send, submit, rpc, entries } = setup();
   const requests = [];
   t.mock.method(globalThis, "fetch", async (uri, init) => {
     const url = new URL(uri);
@@ -52,8 +103,7 @@ test("owner linking uses account selection and PKCE, seals grants, and retries a
     requests.push({ path: url.pathname, init });
     return Response.json({ slug: "sample-2028", ownerPriority: 1 });
   });
-  assert.equal((await send("/connect", "POST", undefined, "fixture-chat-user", "https://other.example.org")).status, 403);
-  const login = new URL((await send("/connect", "POST")).headers.get("location"));
+  const login = new URL((await submit("/connect")).headers.get("location"));
   assert.equal(login.searchParams.get("prompt"), "select_account");
   assert.equal(login.searchParams.get("code_challenge_method"), "S256");
   const callback = "/oauth/complete?code=fixture&state=" + login.searchParams.get("state");
@@ -78,22 +128,22 @@ test("owner linking uses account selection and PKCE, seals grants, and retries a
   assert.deepEqual(requests[2], requests[3]);
   assert.notEqual(requests[2].init.headers["Idempotency-Key"], requests[4].init.headers["Idempotency-Key"]);
   assert.deepEqual(JSON.parse(requests[4].init.body).selection, { slug: "sample-2029", eTag: '"two"' });
-  assert.equal((await send("/disconnect", "POST")).status, 303);
+  assert.equal((await submit("/disconnect")).status, 303);
   assert.equal((await (await rpc("tools/call", { name: "list_talks" })).json()).result.isError, true);
   assert.equal(requests.length, 5);
 });
 
 test("a different Microsoft account cannot link even when its token exchange succeeds", async t => {
-  const { send, rpc } = setup();
+  const { send, submit, rpc } = setup();
   t.mock.method(globalThis, "fetch", async uri => new URL(uri).hostname === "login.microsoftonline.com"
     ? Response.json({ access_token: "wrong-user", refresh_token: "renew", expires_in: 3600 }) : new Response(null, { status: 403 }));
-  const state = new URL((await send("/connect", "POST")).headers.get("location")).searchParams.get("state");
+  const state = new URL((await submit("/connect")).headers.get("location")).searchParams.get("state");
   assert.equal((await send("/oauth/complete?code=fixture&state=" + state)).status, 403);
   assert.match((await (await rpc("tools/call", { name: "list_talks" })).json()).result.content[0].text, /Connect your Microsoft/);
 });
 
 test("reads, confirmed submissions and stale edits use the intended owner API routes", async t => {
-  const { send, rpc } = setup();
+  const { send, submit, rpc } = setup();
   const requests = [];
   t.mock.method(globalThis, "fetch", async (uri, init) => {
     const url = new URL(uri);
@@ -102,7 +152,7 @@ test("reads, confirmed submissions and stale edits use the intended owner API ro
     requests.push({ url, init });
     return url.pathname.endsWith("/actions") ? new Response(null, { status: 412 }) : Response.json({ saved: true });
   });
-  const state = new URL((await send("/connect", "POST")).headers.get("location")).searchParams.get("state");
+  const state = new URL((await submit("/connect")).headers.get("location")).searchParams.get("state");
   assert.equal((await send("/oauth/complete?code=test&state=" + state)).status, 303);
   const invoke = async (name, args) => (await (await rpc("tools/call", { name, arguments: args })).json()).result;
   await invoke("search_opportunities", { view: "open", days: 14 });
@@ -122,18 +172,27 @@ test("reads, confirmed submissions and stale edits use the intended owner API ro
 });
 
 test("disconnect during account verification prevents an old callback from linking again", async t => {
-  const { send, rpc } = setup();
+  const { send, form, submit, rpc } = setup();
   const checking = Promise.withResolvers(), finish = Promise.withResolvers();
+  let reconnecting = false;
   t.mock.method(globalThis, "fetch", async uri => {
     if (new URL(uri).hostname === "login.microsoftonline.com") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600 });
-    checking.resolve();
-    await finish.promise;
+    if (reconnecting) {
+      checking.resolve();
+      await finish.promise;
+    }
     return Response.json({ connected: true });
   });
-  const state = new URL((await send("/connect", "POST")).headers.get("location")).searchParams.get("state");
-  const callback = send("/oauth/complete?code=fixture&state=" + state);
+  const signIn = async () => {
+    const state = new URL((await submit("/connect")).headers.get("location")).searchParams.get("state");
+    return send("/oauth/complete?code=fixture&state=" + state);
+  };
+  assert.equal((await signIn()).status, 303);
+  const disconnect = await form("/disconnect");
+  reconnecting = true;
+  const callback = signIn();
   await checking.promise;
-  assert.equal((await send("/disconnect", "POST")).status, 303);
+  assert.equal((await send("/disconnect", "POST", disconnect, undefined, null)).status, 303);
   finish.resolve();
   assert.equal((await callback).status, 409);
   assert.equal((await (await rpc("tools/call", { name: "list_talks" })).json()).result.isError, true);
