@@ -64,11 +64,14 @@ public class NotificationsTests
             Targets: 40, Extracted: 30, PassedFloor: 25, New: 5, Updated: 2, Quarantined: 3,
             Dropped: new Dictionary<string, int> { ["unchanged"] = 18, ["low_confidence"] = 2 },
             CandidatesBySource: new Dictionary<string, int> { ["ConfsTech"] = 35, ["Sessionize"] = 5 },
-            InputTokens: 12_000, OutputTokens: 3_000, SearchQueries: 7);
+            InputTokens: 12_000, OutputTokens: 3_000, SearchQueries: 7)
+            { ShortlistSkips = new Dictionary<string, int> { ["calling-all-papers"] = 8 } };
 
         var n = DiscoveryDigest.Build([new DigestItem("X", true, "new")], [], funnel);
 
         Assert.Contains("40 candidates", n.HtmlBody);
+        Assert.Contains("Skipped by source shortlist limits", n.HtmlBody);
+        Assert.Contains("calling-all-papers: 8", n.HtmlBody);
         Assert.Contains("Funnel", n.HtmlBody);
         Assert.Contains("unchanged: 18", n.HtmlBody);
         Assert.Contains("ConfsTech: 35", n.HtmlBody);

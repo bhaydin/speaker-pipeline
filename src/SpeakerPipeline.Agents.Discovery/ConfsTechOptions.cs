@@ -17,8 +17,8 @@ public sealed class ConfsTechOptions
     public string RawBaseUrl { get; set; } =
         "https://raw.githubusercontent.com/tech-conferences/conference-data/main/conferences";
 
-    /// <summary>Topic files to pull, e.g. "dotnet", "ai", "data", "devops".</summary>
-    public List<string> Topics { get; set; } = ["dotnet", "ai"];
+    /// <summary>Topic files to read from the current and next year's directories.</summary>
+    public List<string> Topics { get; set; } = ["dotnet", "data", "devops"];
 
     /// <summary>Pull the next calendar year in addition to the current one.</summary>
     public bool IncludeNextYear { get; set; } = true;

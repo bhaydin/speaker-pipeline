@@ -76,6 +76,9 @@ public sealed record DiscoveryFunnel
     /// <summary>Drop reason code → count (e.g. <c>not_event</c>, <c>low_confidence</c>, <c>do_not_resurface</c>, <c>cfp_closed</c>, <c>unchanged</c>).</summary>
     public IReadOnlyDictionary<string, int> Dropped { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>Eligible listings omitted by each source's shortlist limit before it emitted candidates.</summary>
+    public IReadOnlyDictionary<string, int> ShortlistSkips { get; init; } = new Dictionary<string, int>();
+
     /// <summary>Source name → candidate count, so fuel provenance is visible.</summary>
     public IReadOnlyDictionary<string, int> CandidatesBySource { get; init; } = new Dictionary<string, int>();
 

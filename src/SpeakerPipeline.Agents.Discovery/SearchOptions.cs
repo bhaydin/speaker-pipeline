@@ -40,7 +40,7 @@ public sealed class SearchOptions
     /// <summary>Whether to honor robots directives when fetching candidate pages (not yet enforced; reserved for future robots.txt parsing).</summary>
     public bool RespectRobots { get; set; } = true;
 
-    /// <summary>Targeted queries, e.g. site:sessionize.com "Call for Speakers" "Azure" "2026".</summary>
+    /// <summary>Targeted queries, e.g. site:sessionize.com "Call for Speakers" "Azure".</summary>
     public List<string> Queries { get; set; } = [];
 
     /// <summary><see cref="MinCandidateConfidence"/> mapped to the extractor's 0–10 scale.</summary>

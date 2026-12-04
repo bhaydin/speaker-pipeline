@@ -48,7 +48,7 @@ internal static class PublicEventPage
         },
     };
 
-    private static void Validate(Uri uri)
+    internal static void Validate(Uri uri)
     {
         if (!uri.IsAbsoluteUri || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0 ||
             uri.IsLoopback || uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
@@ -59,13 +59,15 @@ internal static class PublicEventPage
             throw new HttpRequestException("A fully qualified public hostname is required.");
     }
 
-    internal static async Task<(Uri Url, string Html)> FetchAsync(HttpClient http, Uri url, CancellationToken ct)
+    internal static async Task<(Uri Url, string Html)> FetchAsync(HttpClient http, Uri url, CancellationToken ct,
+        Func<Uri, bool>? allowed = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
         for (var redirects = 0; ; redirects++)
         {
             Validate(url);
+            if (allowed is not null && !allowed(url)) throw new HttpRequestException("URL outside the configured source.");
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.MovedPermanently or HttpStatusCode.SeeOther
                 or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)

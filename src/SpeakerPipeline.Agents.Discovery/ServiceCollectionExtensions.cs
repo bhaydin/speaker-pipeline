@@ -15,12 +15,9 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddDiscoveryAgent(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddScoped<DiscoveryDiagnostics>();
-        services.AddOptions<DiscoveryOptions>()
-            .Bind(configuration.GetSection(DiscoveryOptions.SectionName))
-            .ValidateOnStart();
-
         // Extraction chat client (keyed so it can coexist with the scoring client).
         services.AddDiscoveryChatClient(configuration);
+        services.AddOptions<DiscoveryOptions>().ValidateOnStart();
 
         // Typed HttpClient for fetching watchlist pages; factory-managed lifetime.
         services.AddHttpClient<WatchlistSource>(c =>
@@ -48,14 +45,50 @@ public static class ServiceCollectionExtensions
         // ConfsTech:Enabled is false, so registering it is always safe. Maps JSON
         // straight to ExtractedEvent — no extraction model involved.
         services.TryAddSingleton(TimeProvider.System);
+        var confsTech = configuration.GetSection(ConfsTechOptions.SectionName);
         services.AddOptions<ConfsTechOptions>()
-            .Bind(configuration.GetSection(ConfsTechOptions.SectionName));
+            .Configure(options =>
+            {
+                // Configuration binding appends to initialized lists. Explicit topics replace the defaults.
+                if (confsTech.GetSection(nameof(ConfsTechOptions.Topics)).Exists()) options.Topics.Clear();
+            })
+            .Bind(confsTech);
         services.AddHttpClient<ConfsTechSource>(c =>
         {
             c.Timeout = TimeSpan.FromSeconds(20);
             c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
         });
         services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<ConfsTechSource>());
+
+        services.AddOptions<CommunityDaysOptions>().Bind(configuration.GetSection(CommunityDaysOptions.SectionName));
+        services.AddHttpClient<CommunityDaysSource>(c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(20);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false,
+        }).RemoveAllLoggers();
+        services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<CommunityDaysSource>());
+
+        services.AddOptions<CallingAllPapersOptions>().Bind(configuration.GetSection(CallingAllPapersOptions.SectionName));
+        services.AddHttpClient<CallingAllPapersSource>(c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(20);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false,
+        }).RemoveAllLoggers();
+        services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<CallingAllPapersSource>());
+
+        services.AddOptions<SessionizeGroupsOptions>().Bind(configuration.GetSection(SessionizeGroupsOptions.SectionName));
+        services.AddHttpClient<SessionizeGroupsSource>(c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(20);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0");
+        }).ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
+        services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<SessionizeGroupsSource>());
 
         services.AddHttpClient<TrackedCfpRechecks>(c => c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0"))
             .ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();

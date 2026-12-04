@@ -22,7 +22,7 @@ not establish that the production cutover has passed its acceptance checks.
 
 ```mermaid
 flowchart LR
-    Sources["Watchlist · confs.tech · search"] --> Agents
+    Sources["Organizer watchlist · confs.tech · CallingAllPapers · Sessionize user groups"] --> Agents
     subgraph Azure["Single production estate"]
         Agents["Azure Functions<br/>Discovery · Scoring · Tracker"]
         API["App Service<br/>SpeakerPipeline.Api"]

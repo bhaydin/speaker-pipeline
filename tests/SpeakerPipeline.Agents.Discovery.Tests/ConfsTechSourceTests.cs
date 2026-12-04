@@ -1,10 +1,67 @@
 using SpeakerPipeline.Agents.Discovery;
 using SpeakerPipeline.Core;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace SpeakerPipeline.Agents.Discovery.Tests;
 
 public class ConfsTechSourceTests
 {
+    [Fact]
+    public void Explicit_topics_replace_defaults_and_watch_targets_are_bound_once()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConfsTech:Topics:0"] = "data",
+            ["Discovery:Watchlist:0:Url"] = "https://organizer.example/call",
+        }).Build();
+        using var services = new ServiceCollection().AddDiscoveryAgent(config).BuildServiceProvider();
+        Assert.Equal(["data"], services.GetRequiredService<IOptions<ConfsTechOptions>>().Value.Topics);
+        Assert.Single(services.GetRequiredService<IOptions<DiscoveryOptions>>().Value.Watchlist);
+    }
+
+    [Theory]
+    [InlineData(2026, 12, 31)]
+    [InlineData(2027, 1, 1)]
+    public async Task Reads_current_and_next_year_once_per_topic_and_retains_partial_results(int year, int month, int day)
+    {
+        var now = new DateTimeOffset(year, month, day, 0, 0, 0, TimeSpan.Zero);
+        var requests = new List<string>();
+        using var client = new HttpClient(new TopicHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            requests.Add(path);
+            if (path.EndsWith("data.json")) throw new TaskCanceledException("Feed timed out.");
+            var json = $$"""[{"name":"Northwoods Cloud","url":"https://cloud.example/","startDate":"{{year + 1}}-05-10","cfpEndDate":"{{year + 1}}-02-10"}]""";
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(json) };
+        }));
+        var diagnostics = new DiscoveryDiagnostics();
+        var source = new ConfsTechSource(client, Microsoft.Extensions.Options.Options.Create(new ConfsTechOptions
+        {
+            Enabled = true, UsOnly = false, RawBaseUrl = "https://feed.example", Topics = ["data", "dotnet", " dotnet "],
+        }), new TestTime(now), NullLogger<ConfsTechSource>.Instance, diagnostics);
+
+        var surviving = await source.FetchAsync();
+
+        Assert.Equal([$"/{year}/data.json", $"/{year}/dotnet.json", $"/{year + 1}/data.json", $"/{year + 1}/dotnet.json"], requests);
+        Assert.NotEmpty(surviving);
+        Assert.All(surviving, c => Assert.Equal(CfpDeadlinePrecision.DateOnly, c.Extracted!.DeadlinePrecision));
+        Assert.Equal(2, Assert.Single(diagnostics.Snapshot()).Count);
+    }
+
+    private sealed class TestTime(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class TopicHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(respond(request));
+    }
+
     // A fixed "now" so date filters are deterministic.
     private static readonly DateTimeOffset Now = new(2026, 7, 5, 0, 0, 0, TimeSpan.Zero);
 

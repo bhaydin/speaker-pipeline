@@ -55,9 +55,9 @@ public sealed partial class WatchlistSource(
     /// </summary>
     internal static string Normalize(string html)
     {
-        var region = MainRegion(html) ?? html;
-        var withoutScripts = ScriptStyle().Replace(region, " ");
-        var withoutTags = Tags().Replace(withoutScripts, " ");
+        var body = ScriptStyle().Replace(html, " ");
+        var region = MainRegion(body) ?? body;
+        var withoutTags = Tags().Replace(region, " ");
         var decoded = WebUtility.HtmlDecode(withoutTags);
         var collapsed = Whitespace().Replace(decoded, " ").Trim();
 
@@ -66,14 +66,15 @@ public sealed partial class WatchlistSource(
     }
 
     /// <summary>
-    /// Returns the inner HTML of the first <c>&lt;main&gt;</c> or
-    /// <c>&lt;article&gt;</c> element, or null when the page marks neither. Keeps
-    /// the whole-page fallback intact for sites without semantic landmarks.
+    /// Prefer the main region, then a single article. A page with several articles
+    /// may publish the event title, dates and submission instructions outside the individual cards.
     /// </summary>
     private static string? MainRegion(string html)
     {
-        var main = MainOrArticle().Match(html);
-        return main.Success ? main.Groups["body"].Value : null;
+        var main = Main().Match(html);
+        if (main.Success) return main.Groups[1].Value;
+        var article = Article().Match(html);
+        return article.Success && !article.NextMatch().Success ? article.Groups[1].Value : null;
     }
 
     [GeneratedRegex("<(script|style)[^>]*>.*?</\\1>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
@@ -85,6 +86,9 @@ public sealed partial class WatchlistSource(
     [GeneratedRegex("\\s+")]
     private static partial Regex Whitespace();
 
-    [GeneratedRegex("<(?<tag>main|article)[^>]*>(?<body>.*?)</\\k<tag>>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
-    private static partial Regex MainOrArticle();
+    [GeneratedRegex("<main\\b[^>]*>(.*?)</main\\s*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex Main();
+
+    [GeneratedRegex("<article\\b[^>]*>(.*?)</article\\s*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex Article();
 }
