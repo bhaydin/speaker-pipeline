@@ -179,6 +179,8 @@ jobs:
           set -euo pipefail
           source "$RUNNER_TEMP/expect-http-status.sh"
           expected='["ScoringAgentHttpTrigger","ScoringAgentTimerTrigger","TrackerMaintenanceHttpTrigger","TrackerMaintenanceTimerTrigger","DiscoveryHttpTrigger","DiscoveryTimerTrigger","TelegramWebhook","IngestHttpTrigger","ReadinessHttpTrigger","WeeklyHealthTimerTrigger","CatalogWebhook","CatalogSyncWorker","CatalogNightlySync","NotificationRetryTimerTrigger"]'
+          packaged=$(unzip -p release/functions.zip functions.metadata | jq -ce 'map(.name) | select(length > 0 and all(.[]; type == "string"))')
+          expected=$(jq -cn --argjson core "$expected" --argjson packaged "$packaged" '$core + $packaged | unique')
           for attempt in $(seq 1 18); do
             names=$(az functionapp function list -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query '[].name' -o json 2>/dev/null || echo '[]')
             if jq -e --argjson expected "$expected" 'map(split("/")[-1]) as $actual | ($expected - $actual | length) == 0' <<< "$names" > /dev/null; then break; fi
