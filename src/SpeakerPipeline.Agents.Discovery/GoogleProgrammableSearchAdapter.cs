@@ -50,25 +50,69 @@ public sealed class GoogleProgrammableSearchAdapter(
 
         try
         {
-            using var resp = await http.GetAsync(url, ct);
+            // ResponseHeadersRead lets us limit error bodies independently of successful search results.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(http.Timeout);
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!resp.IsSuccessStatusCode)
             {
                 diagnostics?.Add("search", $"http_{(int)resp.StatusCode}");
-                logger.LogWarning("Search query degraded: '{Query}' -> {Status}", query, (int)resp.StatusCode);
+                var reason = await ReadProviderReasonAsync(resp.Content, timeout.Token);
+                logger.LogWarning("Search query degraded. Google returned HTTP {Status}. Provider reason: {ProviderReason}.",
+                    (int)resp.StatusCode, reason ?? "unavailable");
                 return [];
             }
 
-            var json = await resp.Content.ReadAsStringAsync(ct);
+            await resp.Content.LoadIntoBufferAsync(http.MaxResponseContentBufferSize, timeout.Token);
+            var json = await resp.Content.ReadAsStringAsync(timeout.Token);
             using var validated = JsonDocument.Parse(json);
             return ParseResponse(json, query);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             diagnostics?.Add("search", ex is JsonException ? "invalid_payload" : "request_failed");
             logger.LogWarning("Search query failed ({Type}).", ex.GetType().Name);
             return [];
         }
     }
+
+    private static async Task<string?> ReadProviderReasonAsync(HttpContent content, CancellationToken ct)
+    {
+        try
+        {
+            await content.LoadIntoBufferAsync(16 * 1024, ct);
+            using var body = await content.ReadAsStreamAsync(ct);
+            var envelope = await JsonSerializer.DeserializeAsync<ErrorEnvelope>(body, JsonSerializerOptions.Web, ct);
+            if (envelope?.Error is not { } error) return null;
+
+            // Google can send a precise ErrorInfo alongside a generic legacy "forbidden" reason.
+            var details = error.Details?.OfType<ErrorReason>()
+                .Where(d => d.Type == "type.googleapis.com/google.rpc.ErrorInfo" && d.Domain == "googleapis.com");
+            return details?.Select(d => d.Reason).FirstOrDefault(IsKnownReason)
+                ?? (error.Message is "This project does not have the access to Custom Search JSON API."
+                    or "This project does not have access to Custom Search JSON API." ? "PROJECT_ACCESS_DENIED" : null)
+                ?? error.Errors?.Select(e => e?.Reason).FirstOrDefault(IsKnownReason)
+                ?? (error.Status is "PERMISSION_DENIED" or "RESOURCE_EXHAUSTED" or "UNAUTHENTICATED" or "INVALID_ARGUMENT"
+                    ? error.Status : null);
+        }
+        catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException)
+        {
+            // Oversized, malformed and unreadable bodies still have a usable HTTP status.
+            return null;
+        }
+    }
+
+    private static bool IsKnownReason(string? reason) => reason is
+        "API_KEY_INVALID" or "API_KEY_NOT_FOUND" or "API_KEY_EXPIRED" or "API_KEY_SERVICE_BLOCKED" or
+        "API_KEY_HTTP_REFERRER_BLOCKED" or "API_KEY_IP_ADDRESS_BLOCKED" or "API_KEY_ANDROID_APP_BLOCKED" or
+        "API_KEY_IOS_APP_BLOCKED" or "SERVICE_DISABLED" or "CONSUMER_INVALID" or "BILLING_DISABLED" or
+        "RATE_LIMIT_EXCEEDED" or "QUOTA_EXCEEDED" or "accessNotConfigured" or "billingNotEnabled" or
+        "dailyLimitExceeded" or "dailyLimitExceededUnreg" or "rateLimitExceeded" or "userRateLimitExceeded" or
+        "quotaExceeded" or "ipRefererBlocked" or "keyInvalid" or "insufficientPermissions" or "forbidden";
+
+    private sealed record ErrorEnvelope(GoogleError? Error);
+    private sealed record GoogleError(string? Status, string? Message, ErrorReason?[]? Errors, ErrorReason?[]? Details);
+    private sealed record ErrorReason(string? Reason, string? Domain, [property: JsonPropertyName("@type")] string? Type);
 
     /// <summary>
     /// Normalizes a Custom Search JSON payload into hits. Tolerant of a missing
