@@ -65,8 +65,7 @@ public sealed class GoogleProgrammableSearchAdapter(
 
             await resp.Content.LoadIntoBufferAsync(http.MaxResponseContentBufferSize, timeout.Token);
             var json = await resp.Content.ReadAsStringAsync(timeout.Token);
-            using var validated = JsonDocument.Parse(json);
-            return ParseResponse(json, query);
+            return ReadHits(json, query);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -122,11 +121,7 @@ public sealed class GoogleProgrammableSearchAdapter(
     {
         try
         {
-            var payload = JsonSerializer.Deserialize<GoogleResponse>(json);
-            var items = payload?.Items ?? [];
-            return [.. items
-                .Where(i => !string.IsNullOrWhiteSpace(i.Link))
-                .Select(i => new SearchHit(i.Link!, i.Title, i.Snippet, query))];
+            return ReadHits(json, query);
         }
         catch (JsonException)
         {
@@ -134,10 +129,22 @@ public sealed class GoogleProgrammableSearchAdapter(
         }
     }
 
-    private sealed record GoogleResponse
+    private static IReadOnlyList<SearchHit> ReadHits(string json, string query)
     {
-        [JsonPropertyName("items")]
-        public List<GoogleItem>? Items { get; init; }
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("error", out _))
+            throw new JsonException("Expected a Google search result.");
+        if (!root.TryGetProperty("items", out var items)) return [];
+        if (items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid Google search items.");
+        var hits = new List<SearchHit>();
+        foreach (var item in items.EnumerateArray())
+        {
+            var hit = item.Deserialize<GoogleItem>();
+            if (string.IsNullOrWhiteSpace(hit?.Link)) throw new JsonException("Missing Google search result link.");
+            hits.Add(new SearchHit(hit.Link, hit.Title, hit.Snippet, query));
+        }
+        return hits;
     }
 
     private sealed record GoogleItem

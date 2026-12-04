@@ -7,6 +7,23 @@ namespace SpeakerPipeline.Agents.Discovery.Tests;
 public sealed class GoogleSearchDiagnosticsTests
 {
     [Theory]
+    [InlineData("""{"items":"broken"}""")]
+    [InlineData("""{"items":null}""")]
+    [InlineData("""{"items":[{"title":"missing URL"}]}""")]
+    [InlineData("""{"error":{"status":"unavailable"}}""")]
+    [InlineData("""[]""")]
+    public async Task Invalid_success_envelope_cannot_be_reported_as_a_successful_empty_search(string body)
+    {
+        var diagnostics = new DiscoveryDiagnostics();
+        var logger = new CapturedWarnings();
+        using var client = new HttpClient(new Reply(new StringContent(body), HttpStatusCode.OK));
+        var adapter = new GoogleProgrammableSearchAdapter(client, Options.Create(new SearchOptions { ApiKey = "key", Cx = "cx" }),
+            logger, diagnostics);
+        Assert.Empty(await adapter.SearchAsync("query", 1));
+        Assert.Equal("invalid_payload", Assert.Single(diagnostics.Snapshot()).Code);
+    }
+
+    [Theory]
     [InlineData("""{"error":{"status":"PERMISSION_DENIED","errors":[{"reason":"forbidden"}],"message":"This project does not have the access to Custom Search JSON API."}}""", "PROJECT_ACCESS_DENIED")]
     [InlineData("""{"error":{"status":"PERMISSION_DENIED","errors":[{"reason":"forbidden"}],"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"googleapis.com","reason":"API_KEY_SERVICE_BLOCKED","metadata":{"consumer":"PRIVATE_PROJECT"}}]}}""", "API_KEY_SERVICE_BLOCKED")]
     [InlineData("""{"error":{"errors":[{"reason":"dailyLimitExceeded","message":"PRIVATE_RESPONSE"}]}}""", "dailyLimitExceeded")]
@@ -30,7 +47,7 @@ public sealed class GoogleSearchDiagnosticsTests
     {
         var logger = new CapturedWarnings();
         var diagnostics = new DiscoveryDiagnostics();
-        using var client = new HttpClient(new ForbiddenResponse(new StringContent(body)));
+        using var client = new HttpClient(new Reply(new StringContent(body), HttpStatusCode.Forbidden));
         var adapter = new GoogleProgrammableSearchAdapter(client,
             Options.Create(new SearchOptions { ApiKey = "PRIVATE_KEY", Cx = "PRIVATE_CX" }), logger, diagnostics);
 
@@ -44,10 +61,10 @@ public sealed class GoogleSearchDiagnosticsTests
         Assert.DoesNotContain("https://", warning);
     }
 
-    private sealed class ForbiddenResponse(HttpContent body) : HttpMessageHandler
+    private sealed class Reply(HttpContent body, HttpStatusCode status) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = body });
+            => Task.FromResult(new HttpResponseMessage(status) { Content = body });
     }
 
     private sealed class CapturedWarnings : ILogger<GoogleProgrammableSearchAdapter>
