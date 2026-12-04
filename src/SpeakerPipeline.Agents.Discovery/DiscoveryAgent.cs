@@ -98,6 +98,13 @@ public sealed partial class DiscoveryAgent
             }
         }
         var existing = (inventory ?? await _api.GetEventsAsync(ct: ct)).ToDictionary(e => e.Slug, StringComparer.OrdinalIgnoreCase);
+        var groupNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in existing.Values)
+            if (row.CfpEvidence is { IsOrganizerSource: true, SeriesSchedule: not null } series)
+                groupNames[series.SourceUrl] = row.Name;
+        foreach (var candidate in candidates)
+            if (candidate.GroupName is { } name && EditionResolver.PageKey(candidate.Page?.Url) is { } groupUrl)
+                groupNames[groupUrl] = name;
         if (candidates.Count == 0) _diagnostics.Add("discovery", "zero_candidates");
 
         var changed = new List<DiscoveryResult>();
@@ -108,6 +115,7 @@ public sealed partial class DiscoveryAgent
         var usageComplete = true;
         int extractedCount = 0, passedFloor = 0;
         int pageCalls = 0;
+        var processedPages = new HashSet<string>(StringComparer.Ordinal);
 
         void Drop(string reason) => dropped[reason] = dropped.GetValueOrDefault(reason) + 1;
 
@@ -124,6 +132,11 @@ public sealed partial class DiscoveryAgent
             }
             else if (candidate is { Extracted: null, Page: { } page })
             {
+                if (EditionResolver.PageKey(page.Url) is { } key && !processedPages.Add(key))
+                {
+                    Drop("duplicate_page");
+                    continue;
+                }
                 if (pageCalls >= _options.MaxTargetsPerRun)
                 {
                     Drop("extraction_budget");
@@ -166,7 +179,22 @@ public sealed partial class DiscoveryAgent
             }
             extractedCount++;
 
-            var edition = EditionResolver.Resolve(extracted.Edition(candidate.Url), existing.Values);
+            CfpSeriesSchedule? schedule = null;
+            if (candidate.Page is { } groupPage && EditionResolver.PageKey(groupPage.Url) is { } groupCall
+                && groupNames.TryGetValue(groupCall, out var groupName))
+            {
+                // The organizer accepts proposals for the series. A listed meeting is not an edition or booking.
+                extracted = extracted with { EventName = groupName, EventType = EventType.UserGroup,
+                    EventStartDate = null, EventEndDate = null, CfpUrl = groupCall };
+                if (ObserveCfp(extracted, groupPage, now)?.IsOrganizerSource != true)
+                {
+                    Drop("group_call_unconfirmed");
+                    continue;
+                }
+                schedule = SessionizeGroupsSource.DescribeSchedule(groupPage, now) ?? new CfpSeriesSchedule(null, false);
+            }
+            var edition = schedule is null ? EditionResolver.Resolve(extracted.Edition(candidate.Url), existing.Values)
+                : ResolveGroupCall(extracted, candidate.Url, existing.Values);
             if (edition.Kind == EditionMatchKind.NeedsReview)
             {
                 Drop("edition_needs_review");
@@ -198,7 +226,8 @@ public sealed partial class DiscoveryAgent
                 {
                     var (qUpsert, qSummary, _) = Reconcile(
                         null, extracted, slug, candidate.Source, now, decidedBy, candidate.DiscoveredVia,
-                        newCategory: EventCategory.Quarantine, page: candidate.Page, sourceUrl: candidate.Url);
+                        newCategory: EventCategory.Quarantine, page: candidate.Page, sourceUrl: candidate.Url,
+                        listingUrl: candidate.ListingUrl, seriesSchedule: schedule);
                     if (qUpsert is null)
                     {
                         Drop(ClassifyDrop(qSummary));
@@ -224,7 +253,8 @@ public sealed partial class DiscoveryAgent
             passedFloor++;
 
             var (upsert, summary, isNew) = Reconcile(current, extracted, slug, candidate.Source, now, decidedBy,
-                candidate.DiscoveredVia, page: candidate.Page, sourceUrl: candidate.Url);
+                candidate.DiscoveredVia, page: candidate.Page, sourceUrl: candidate.Url, listingUrl: candidate.ListingUrl,
+                seriesSchedule: schedule);
             if (upsert is not null && current is not null && candidate.Recheck is not null)
             {
                 // A targeted availability check has no authority to update unrelated event facts.
@@ -260,6 +290,7 @@ public sealed partial class DiscoveryAgent
             Updated = changed.Count(r => !r.IsNew),
             Quarantined = quarantined.Count,
             Dropped = dropped,
+            ShortlistSkips = new Dictionary<string, int>(_diagnostics.ShortlistSkips, StringComparer.Ordinal),
             CandidatesBySource = bySource,
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
@@ -276,6 +307,17 @@ public sealed partial class DiscoveryAgent
             changed.Count, quarantined.Count, candidates.Count, funnel.TotalTokens, funnel.SearchQueries);
 
         return new DiscoveryRunReport(changed, quarantined, funnel, _diagnostics.Snapshot(), coverage);
+    }
+
+    internal static EditionResolution ResolveGroupCall(ExtractedEvent extracted, string page, IEnumerable<EventRecord> records)
+    {
+        var url = EditionResolver.PageKey(page);
+        var matches = records.Where(r => url is not null && EditionResolver.PageKey(r.CfpUrl) == url).ToArray();
+        if (matches.Length == 0) return EditionResolver.Resolve(extracted.Edition(page), records);
+        if (matches is [var row] && (row.CfpEvidence?.SeriesSchedule is not null
+            || row.EventType is EventType.UserGroup or EventType.CommunityChapter && row.EventDateStart is null && row.EventDateEnd is null))
+            return new(EditionMatchKind.Matched, row.Slug, matches);
+        return new(EditionMatchKind.NeedsReview, null, matches);
     }
 
     private static bool IsTargetEdition(EventRecord source, ExtractedEvent extracted, int targetYear)
@@ -398,10 +440,18 @@ public sealed partial class DiscoveryAgent
     internal static (EventRecord? Upsert, string ChangeSummary, bool IsNew) Reconcile(
         EventRecord? existing, ExtractedEvent extracted, string slug, SourceSeenOn source, DateTimeOffset now, string decidedBy,
         string? discoveredVia = null, EventCategory newCategory = EventCategory.Monitor,
-        SourcePage? page = null, string? sourceUrl = null)
+        SourcePage? page = null, string? sourceUrl = null, string? listingUrl = null, CfpSeriesSchedule? seriesSchedule = null)
     {
         var pageKey = EditionResolver.PageKey(sourceUrl ?? page?.Url);
         var observed = ObserveCfp(extracted, page, now);
+        if (observed is { IsOrganizerSource: true })
+            observed = observed with { SeriesSchedule = seriesSchedule ??
+                (existing?.CfpEvidence?.SourceUrl == observed.SourceUrl ? existing.CfpEvidence.SeriesSchedule : null) };
+        if (page is null && extracted.CfpStatus != CfpStatus.Unknown && EditionResolver.PageKey(listingUrl) is { } listing)
+        {
+            observed = new(listing, now, extracted.CfpStatus, extracted.CfpDeadline, extracted.DeadlinePrecision,
+                extracted.DeadlineText, IsOrganizerSource: false);
+        }
         if (existing is null)
         {
             // A newly-discovered CFP that is already closed isn't worth tracking when it came from search —
@@ -415,6 +465,8 @@ public sealed partial class DiscoveryAgent
                 ? "Discovered"
                 : $"Discovered via search: {discoveredVia}";
 
+            // Earlier API and dashboard versions use a closed string enum. Keep new publishers readable on rollback.
+            var newDirectory = source is SourceSeenOn.CallingAllPapers or SourceSeenOn.CommunityDays;
             var created = new EventRecord
             {
                 Slug = slug,
@@ -434,7 +486,8 @@ public sealed partial class DiscoveryAgent
                 Location = extracted.Location,
                 Format = extracted.Format,
                 TravelBurden = extracted.TravelBurden,
-                SourceSeenOn = source,
+                SourceSeenOn = newDirectory ? null : source,
+                DiscoveryDirectory = newDirectory ? source.ToString() : null,
                 LastVerifiedUtc = now,
                 DiscoveredByAgent = decidedBy,
                 StatusDetail = provenance,
@@ -458,7 +511,7 @@ public sealed partial class DiscoveryAgent
             var other = latest.SourceUrl == previous.SourceUrl ? previous.Conflict : new CfpConflictingSource(
                 previous.SourceUrl, previous.CheckedAtUtc, previous.Status, previous.Deadline, previous.DeadlinePrecision, previous.DeadlineText);
             if (other is not null && now - other.CheckedAtUtc <= CfpAvailability.MaxEvidenceAge &&
-                (other.Status != latest.Status || other.Deadline.HasValue && latest.Deadline.HasValue && other.Deadline != latest.Deadline))
+                (other.Status != latest.Status || DeadlinesConflict(other.Deadline, other.DeadlinePrecision, latest.Deadline, latest.DeadlinePrecision)))
             {
                 status = CfpStatus.RevalidateLive;
                 evidence = latest with { Conflict = other };
@@ -468,7 +521,7 @@ public sealed partial class DiscoveryAgent
         {
             evidence = official;
             if ((extracted.CfpStatus != CfpStatus.Unknown && extracted.CfpStatus != official.Status) ||
-                (extracted.CfpDeadline.HasValue && official.Deadline.HasValue && official.Deadline != extracted.CfpDeadline))
+                DeadlinesConflict(official.Deadline, official.DeadlinePrecision, extracted.CfpDeadline, extracted.DeadlinePrecision))
                 status = CfpStatus.RevalidateLive;
             else status = existing.CfpStatus;
             deadline = existing.CfpDeadline;
@@ -503,7 +556,7 @@ public sealed partial class DiscoveryAgent
         if (addSource || addAlias) changes.Add("Edition identity");
         var refresh = evidence != existing.CfpEvidence && evidence is not null &&
             (existing.CfpEvidence is null || evidence with { CheckedAtUtc = existing.CfpEvidence.CheckedAtUtc } != existing.CfpEvidence ||
-                evidence.CheckedAtUtc.UtcDateTime.Date != existing.CfpEvidence.CheckedAtUtc.UtcDateTime.Date);
+                evidence.IsOrganizerSource && evidence.CheckedAtUtc.UtcDateTime.Date != existing.CfpEvidence.CheckedAtUtc.UtcDateTime.Date);
 
         if (changes.Count == 0 && !refresh)
         {
@@ -537,13 +590,30 @@ public sealed partial class DiscoveryAgent
             string.IsNullOrWhiteSpace(extracted.CfpEvidenceText) || !page.Content.Contains(extracted.CfpEvidenceText,
                 StringComparison.OrdinalIgnoreCase)) return null;
         var host = new Uri(url).IdnHost;
-        var official = extracted.IsOrganizerPage && (UrlCanonicalizer.IsSessionize(url) ||
+        var official = (extracted.IsOrganizerPage && (UrlCanonicalizer.IsSessionize(url) ||
             new[] { extracted.CfpUrl, extracted.EventUrl }.Any(link =>
-                Uri.TryCreate(link, UriKind.Absolute, out var uri) && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase)));
+                Uri.TryCreate(link, UriKind.Absolute, out var uri) && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase))))
+            || (EditionResolver.PageKey(extracted.CfpUrl) == url && UrlCanonicalizer.IsHostedSessionizeCall(new Uri(url), page.Content));
         var text = extracted.DeadlineText?.Trim();
         if (text is not { Length: > 0 and <= 400 } || !page.Content.Contains(text, StringComparison.OrdinalIgnoreCase)) text = null;
         var precision = text is null ? CfpDeadlinePrecision.Unknown : extracted.DeadlinePrecision;
         return new(url, now, extracted.CfpStatus, extracted.CfpDeadline, precision, text, official);
+    }
+
+    private static bool DeadlinesConflict(DateTimeOffset? first, CfpDeadlinePrecision firstPrecision,
+        DateTimeOffset? second, CfpDeadlinePrecision secondPrecision)
+    {
+        if (first is null || second is null || first == second) return false;
+        if (firstPrecision == CfpDeadlinePrecision.DateOnly && secondPrecision == CfpDeadlinePrecision.DateOnly)
+            return first.Value.Date != second.Value.Date;
+        if (firstPrecision != CfpDeadlinePrecision.DateOnly && secondPrecision != CfpDeadlinePrecision.DateOnly)
+            return first != second;
+        // Directory dates lack a zone. A UTC timestamp may land on either side of local midnight.
+        var date = firstPrecision == CfpDeadlinePrecision.DateOnly ? first.Value.Date : second.Value.Date;
+        var utc = firstPrecision == CfpDeadlinePrecision.DateOnly ? second.Value.UtcDateTime : first.Value.UtcDateTime;
+        var earliestUtc = date.Ticks - TimeSpan.FromHours(14).Ticks;
+        var latestUtcExclusive = date.Ticks + TimeSpan.FromHours(36).Ticks;
+        return utc.Ticks < earliestUtc || utc.Ticks >= latestUtcExclusive;
     }
 
     /// <summary>Kebab-cases an event name into a stable slug (the tracker's row key).</summary>

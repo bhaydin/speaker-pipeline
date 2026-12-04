@@ -108,6 +108,8 @@ public enum SourceSeenOn
     ConfsTech,
     Direct,
     Manual,
+    CommunityDays,
+    CallingAllPapers,
 }
 
 public enum Recommendation

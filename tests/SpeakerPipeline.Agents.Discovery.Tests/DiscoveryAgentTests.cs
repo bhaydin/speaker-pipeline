@@ -346,6 +346,50 @@ public class DiscoveryAgentTests
     }
 
     [Fact]
+    public void Multiple_session_format_cards_keep_the_surrounding_call_and_deadline()
+    {
+        const string html = "<h1>Northwoods Data Days</h1><section><article>Keynote</article>" +
+            "<article>Hands-on workshop</article></section><section>CFP closes December 21.</section>";
+
+        var page = WatchlistSource.Normalize(html);
+
+        Assert.Contains("Northwoods Data Days", page);
+        Assert.Contains("Hands-on workshop", page);
+        Assert.Contains("CFP closes December 21.", page);
+    }
+
+    [Fact]
+    public async Task Organizer_and_directory_reconcile_to_one_edition_with_the_organizers_deadline()
+    {
+        const string url = "https://organizer.example/2027/call";
+        const string listing = "https://directory.example/conferences/pine-2027";
+        const string output = """{"isEvent":true,"eventName":"Pine Summit","eventStartDate":"2027-06-11","cfpStatus":"Open","isOrganizerPage":true,"cfpEvidenceText":"Proposals welcome","cfpDeadline":"2027-01-15","deadlinePrecision":"DateOnly","deadlineText":"January 15","cfpUrl":"https://organizer.example/2027/call","confidence":9}""";
+        var organizer = DiscoveryCandidate.ForPage(new(url, SourceSeenOn.Direct, "Proposals welcome through January 15"));
+        var directory = DiscoveryCandidate.ForExtracted(listing, SourceSeenOn.CommunityDays,
+            DiscoveryAgent.ParseExtracted(output), listingUrl: listing);
+        var store = new RecordingApiClient();
+        var source = new StubSourceAdapter(directory, organizer, organizer);
+        var chat = new ExtractionChatClient(output);
+        var agent = new DiscoveryAgent(chat, store, [source], Options.Create(new DiscoveryOptions()),
+            Options.Create(new SearchOptions()), NullLogger<DiscoveryAgent>.Instance);
+
+        var report = await agent.RunAsync();
+
+        Assert.Equal(1, report.Funnel.New);
+        Assert.Equal(1, chat.Calls);
+        Assert.Equal(1, report.Funnel.Dropped["duplicate_page"]);
+        var saved = Assert.Single(await store.GetEventsAsync());
+        Assert.Equal(url, saved.CfpEvidence!.SourceUrl);
+        Assert.Null(saved.SourceSeenOn);
+        Assert.Equal("CommunityDays", saved.DiscoveryDirectory);
+        Assert.True(saved.CfpEvidence.IsOrganizerSource);
+        Assert.Equal(CfpDeadlinePrecision.DateOnly, saved.CfpEvidence.DeadlinePrecision);
+        Assert.Equal("January 15", saved.CfpEvidence.DeadlineText);
+        Assert.Contains(listing, saved.EditionSourceUrls!);
+        Assert.Equal(0, (await agent.RunAsync()).Funnel.New);
+    }
+
+    [Fact]
     public void Normalize_falls_back_to_whole_page_without_landmarks()
     {
         var html = "<html><body><div><h1>Northwoods Summit</h1></div></body></html>";
@@ -370,10 +414,39 @@ public class DiscoveryAgentTests
         Priority = Priority.Medium,
     };
 
-    private sealed class StubSourceAdapter(DiscoveryCandidate candidate) : ISourceAdapter
+    private sealed class StubSourceAdapter(params DiscoveryCandidate[] candidates) : ISourceAdapter
     {
         public Task<IReadOnlyList<DiscoveryCandidate>> FetchAsync(CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<DiscoveryCandidate>>([candidate]);
+            => Task.FromResult<IReadOnlyList<DiscoveryCandidate>>(candidates);
+    }
+
+    [Fact]
+    public async Task Shortlist_skips_do_not_count_as_emitted_or_dropped_candidates()
+    {
+        var diagnostics = new DiscoveryDiagnostics();
+        var agent = new DiscoveryAgent(new ExtractionChatClient(), new RecordingApiClient(),
+            [new ShortlistedSource(diagnostics)], Options.Create(new DiscoveryOptions()), Options.Create(new SearchOptions()),
+            NullLogger<DiscoveryAgent>.Instance, diagnostics);
+
+        var report = await agent.RunAsync();
+        diagnostics.Reset();
+
+        Assert.Equal(1, report.Funnel.Targets);
+        Assert.Equal(1, report.Funnel.New);
+        Assert.Empty(report.Funnel.Dropped);
+        Assert.Equal(40, report.Funnel.ShortlistSkips["listing"]);
+        Assert.Empty(report.Issues!);
+    }
+
+    private sealed class ShortlistedSource(DiscoveryDiagnostics diagnostics) : ISourceAdapter
+    {
+        public Task<IReadOnlyList<DiscoveryCandidate>> FetchAsync(CancellationToken ct = default)
+        {
+            diagnostics.BudgetSkipped("listing", 40);
+            return Task.FromResult<IReadOnlyList<DiscoveryCandidate>>(
+                [DiscoveryCandidate.ForExtracted("https://example.org/summit", SourceSeenOn.Direct,
+                    new ExtractedEvent { EventName = "Summit 2027", IsEvent = true, Confidence = 9 })]);
+        }
     }
 
     private sealed class PageHandler : HttpMessageHandler

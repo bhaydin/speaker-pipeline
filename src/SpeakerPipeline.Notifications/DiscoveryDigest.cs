@@ -91,6 +91,12 @@ public static class DiscoveryDigest
             body.Append($"<p><em>Sources</em> — {sources}</p>");
         }
 
+        if (f.ShortlistSkips.Count > 0)
+        {
+            var skips = string.Join(", ", f.ShortlistSkips.OrderByDescending(kv => kv.Value).Select(kv => $"{Encode(kv.Key)}: {kv.Value}"));
+            body.Append($"<p><em>Skipped by source shortlist limits</em> — {skips}</p>");
+        }
+
         body.Append($"<p><em>Spend</em> — {f.TotalTokens:N0} tokens ({f.InputTokens:N0} in / {f.OutputTokens:N0} out), {f.SearchQueries} search queries.</p>");
         return body.ToString();
     }
@@ -116,4 +122,5 @@ public sealed record DiscoveryFunnelView(
     int SearchQueries)
 {
     public long TotalTokens => InputTokens + OutputTokens;
+    public IReadOnlyDictionary<string, int> ShortlistSkips { get; init; } = new Dictionary<string, int>();
 }

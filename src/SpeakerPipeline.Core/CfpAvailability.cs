@@ -2,6 +2,9 @@ namespace SpeakerPipeline.Core;
 
 public enum CfpDeadlinePrecision { Unknown, DateOnly, ZonedTime, Rolling }
 
+/// <summary>A series-wide call may list future meetings without offering a specific speaking slot.</summary>
+public sealed record CfpSeriesSchedule(DateOnly? NextMeetingDate, bool DatesTentative);
+
 public sealed record CfpConflictingSource(string SourceUrl, DateTimeOffset CheckedAtUtc, CfpStatus Status,
     DateTimeOffset? Deadline, CfpDeadlinePrecision DeadlinePrecision, string? DeadlineText);
 
@@ -11,6 +14,9 @@ public sealed record CfpEvidenceRecord(string SourceUrl, DateTimeOffset CheckedA
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CfpConflictingSource? Conflict { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CfpSeriesSchedule? SeriesSchedule { get; init; }
 }
 
 public static class CfpAvailability

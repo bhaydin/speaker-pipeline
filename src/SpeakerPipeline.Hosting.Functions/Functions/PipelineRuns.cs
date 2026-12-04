@@ -29,6 +29,7 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
             };
             foreach (var source in result.SourceCoverage ?? f.CandidatesBySource) metrics["source " + source.Key] = source.Value;
             foreach (var dropped in f.Dropped) metrics["dropped " + dropped.Key] = dropped.Value;
+            foreach (var skipped in f.ShortlistSkips) metrics["shortlist skipped " + skipped.Key] = skipped.Value;
             await reporter.CompleteAsync(run, f.Targets, result.Changed.Count + result.Quarantined.Count, result.Issues ?? [], ct: ct, metrics: metrics,
                 modelDeployment: discoveryOptions.Value.ModelName);
             if (result.Changed.Count + result.Quarantined.Count > 0)

@@ -40,6 +40,9 @@ public sealed record EventRecord
     public string? NextAction { get; init; }
     public string? Notes { get; init; }
     public SourceSeenOn? SourceSeenOn { get; init; }
+    /// <summary>First discovery directory, including publishers introduced after the original source enum.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DiscoveryDirectory { get; init; }
     public DateTimeOffset? LastVerifiedUtc { get; init; }
     public bool DoNotResurface { get; init; }
 

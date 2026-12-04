@@ -46,16 +46,13 @@ public sealed class ConfsTechSource(
             : [now.Year];
 
         var entries = new List<ConfsTechEntry>();
+        var topics = _options.Topics.Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (var year in years)
         {
-            foreach (var topic in _options.Topics)
+            foreach (var topic in topics)
             {
-                if (string.IsNullOrWhiteSpace(topic))
-                {
-                    continue;
-                }
-
-                var url = $"{_options.RawBaseUrl.TrimEnd('/')}/{year}/{topic.Trim()}.json";
+                var url = $"{_options.RawBaseUrl.TrimEnd('/')}/{year}/{topic}.json";
                 try
                 {
                     using var resp = await http.GetAsync(url, ct);
@@ -72,10 +69,10 @@ public sealed class ConfsTechSource(
                     var parsed = JsonSerializer.Deserialize<List<ConfsTechEntry>>(json, JsonOpts);
                     if (parsed is not null)
                     {
-                        entries.AddRange(parsed);
+                        entries.AddRange(parsed.Select(entry => entry with { FeedUrl = url }));
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     diagnostics?.Add("confs.tech", "fetch_or_parse_failed");
                     logger.LogWarning(ex, "confs.tech: failed to fetch/parse {Url}", url);
@@ -133,6 +130,10 @@ public sealed class ConfsTechSource(
         return ranked
             .OrderByDescending(x => x.Midwest)   // low-travel opportunities lead
             .ThenBy(x => x.Start)                // then soonest first
+            .ThenByDescending(x => x.Candidate.Extracted!.CfpDeadline.HasValue)
+            .ThenByDescending(x => x.Candidate.Extracted!.CfpUrl is not null)
+            .DistinctBy(x => (EditionResolver.PageKey(x.Candidate.Extracted!.EventUrl), x.Start,
+                x.Candidate.Extracted.EventName.Trim().ToUpperInvariant(), x.Candidate.Extracted.Location))
             .Take(options.MaxEventsPerRun)
             .Select(x => x.Candidate)
             .ToList();
@@ -163,6 +164,8 @@ public sealed class ConfsTechSource(
             EventEndDate = hasEnd ? ToUtc(end) : null,
             CfpStatus = cfpStatus,
             CfpDeadline = cfpDeadline is { } d ? ToUtc(d) : null,
+            DeadlinePrecision = cfpDeadline.HasValue ? CfpDeadlinePrecision.DateOnly : CfpDeadlinePrecision.Unknown,
+            DeadlineText = cfpDeadline.HasValue ? entry.CfpEndDate : null,
             CfpUrl = string.IsNullOrWhiteSpace(entry.CfpUrl) ? null : entry.CfpUrl,
             EventUrl = entry.Url,
             FocusFit = [], // lane fit is the scorer's call, not the feed's
@@ -171,7 +174,7 @@ public sealed class ConfsTechSource(
 
         // Provenance points at the CFP if one exists, else the event page.
         var url = string.IsNullOrWhiteSpace(entry.CfpUrl) ? entry.Url! : entry.CfpUrl!;
-        return DiscoveryCandidate.ForExtracted(url, SourceSeenOn.ConfsTech, extracted);
+        return DiscoveryCandidate.ForExtracted(url, SourceSeenOn.ConfsTech, extracted, listingUrl: entry.FeedUrl);
     }
 
     private static string? FormatLocation(ConfsTechEntry entry)
@@ -234,6 +237,8 @@ public sealed class ConfsTechSource(
 /// <summary>One entry in a confs.tech topic file. Only the fields we consume are bound.</summary>
 public sealed record ConfsTechEntry
 {
+    [JsonIgnore]
+    public string? FeedUrl { get; init; }
     public string? Name { get; init; }
     public string? Url { get; init; }
     public string? StartDate { get; init; }

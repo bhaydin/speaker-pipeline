@@ -24,7 +24,8 @@ internal static class DiscoveryNotification
         var f = report.Funnel;
         var funnel = new DiscoveryFunnelView(
             f.Targets, f.Extracted, f.PassedFloor, f.New, f.Updated, f.Quarantined,
-            f.Dropped, f.CandidatesBySource, f.InputTokens, f.OutputTokens, f.SearchQueries);
+            f.Dropped, f.CandidatesBySource, f.InputTokens, f.OutputTokens, f.SearchQueries)
+            { ShortlistSkips = f.ShortlistSkips };
 
         await notifier.NotifyAsync(DiscoveryDigest.Build(items, quarantined, funnel), ct);
     }

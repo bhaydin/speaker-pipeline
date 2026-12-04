@@ -206,7 +206,7 @@ fictional `northwoods-tech-summit-2027`. The normal partition is `events`.
 | `CfpDeadline` | DateTime | No | UTC submission deadline |
 | `CfpUrl` | string | No | Submission page |
 | `CfpStatus` | string | No | `Open`, `Closed`, `NotYetOpen`, `Unknown`, `RevalidateLive` |
-| `CfpEvidence` | object in opportunity JSON | No | Source URL, organizer-source flag, observed status and verification time, published cutoff text, deadline and precision (`Unknown`, `DateOnly`, `ZonedTime`, `Rolling`) |
+| `CfpEvidence` | object in opportunity JSON | No | Source URL, organizer-source flag, observed status and verification time, published cutoff text, deadline and precision (`Unknown`, `DateOnly`, `ZonedTime`, `Rolling`). An optional `SeriesSchedule` records the next published meeting date and whether the organizer calls it tentative. A standing call can have no event dates. |
 | `EditionNameAliases`, `EditionSourceUrls` | lists in opportunity JSON | No | Names and source URLs associated with this edition |
 | `EventUrl` | string | No | Canonical event page |
 | `Location` | string | No | Place or virtual location |
@@ -215,6 +215,7 @@ fictional `northwoods-tech-summit-2027`. The normal partition is `events`.
 | `NextAction` | string | No | Suggested next step |
 | `Notes` | string | No | Operator/source notes |
 | `SourceSeenOn` | string | No | `Sessionize`, `PaperCall`, `CfpNinja`, `Meetup`, `GlobalAI`, `ConfsTech`, `Direct`, `Manual` |
+| `DiscoveryDirectory` | string | No | First directory for new publishers, currently `CallingAllPapers` or `CommunityDays`. Additive to preserve compatibility with earlier clients. |
 | `LastVerifiedUtc` | DateTime | No | Last recorded live-source verification |
 | `DoNotResurface` | bool | No | Explicit suppression; absent reads as false |
 | `FamilyConflictFlag` | bool | No | Hard blackout overlap, recomputed by tracker; absent reads as false |

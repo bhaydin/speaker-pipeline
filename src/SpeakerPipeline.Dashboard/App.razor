@@ -144,6 +144,15 @@
                 @if (!string.IsNullOrWhiteSpace(evidence.DeadlineText)) { <span> · Published cutoff @evidence.DeadlineText</span> }
             </p>
         }
+        @if (current.Event.CfpEvidence?.SeriesSchedule is { } series)
+        {
+            <p>Series-wide call for speakers.
+                @if (series.NextMeetingDate is { } nextMeeting)
+                {
+                    <span>Next listed meeting · @nextMeeting.ToString("MMM d, yyyy")@(series.DatesTentative ? " (tentative)" : "")</span>
+                }
+            </p>
+        }
         @if (current.LatestDecision is { } latest)
         {
             <section class="detail-section"><h3>Why this opportunity</h3><p>@(latest.FitRationale ?? latest.Rationale)</p>@foreach (var match in latest.MatchedTalks) { <div class="matched-talk"><strong>@match.Title</strong><p>@match.Rationale</p></div> }<div class="score-strip"><span>Fit <b>@latest.FitScore/10</b></span><span>Preparation effort <b>@latest.EffortScore/10</b></span><span>Confidence <b>@latest.ConfidenceScore/10</b></span></div><small class="muted">@(latest.RubricVersion is "v4" or "v5" or "v6" ? "Higher effort means more work." : "Historical effort scale; not converted.") Rubric @latest.RubricVersion.</small><p>@latest.EffortRationale</p><p>@latest.GeographyRationale</p></section>

@@ -49,6 +49,10 @@ public sealed record DiscoveryCandidate
 
     /// <summary>Structured event from a feed that maps straight to the tracker — no LLM call. Null for text pages.</summary>
     public ExtractedEvent? Extracted { get; init; }
+    /// <summary>Directory or feed that published the structured CFP facts, separate from the edition's URL.</summary>
+    public string? ListingUrl { get; init; }
+    /// <summary>Standing call identified in the public user-group directory.</summary>
+    public string? GroupName { get; init; }
     public CfpRecheckTarget? Recheck { get; init; }
 
     /// <summary>Wraps a raw page that still needs extraction.</summary>
@@ -62,12 +66,13 @@ public sealed record DiscoveryCandidate
 
     /// <summary>Wraps an already-extracted event from a structured feed.</summary>
     public static DiscoveryCandidate ForExtracted(
-        string url, SourceSeenOn source, ExtractedEvent extracted, string? discoveredVia = null) => new()
+        string url, SourceSeenOn source, ExtractedEvent extracted, string? discoveredVia = null, string? listingUrl = null) => new()
     {
         Url = url,
         Source = source,
         DiscoveredVia = discoveredVia,
         Extracted = extracted,
+        ListingUrl = listingUrl,
     };
 }
 

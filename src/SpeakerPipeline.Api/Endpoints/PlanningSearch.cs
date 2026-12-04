@@ -75,6 +75,7 @@ internal sealed record PlanningSearch(string? View, string? Text, OpportunitySta
             deadlineAsPublished = evidence?.DeadlineText, listedDeadline = o.Event.CfpDeadline,
             localDeadline = evidence is { DeadlinePrecision: CfpDeadlinePrecision.ZonedTime, Deadline: { } d } ? TimeZoneInfo.ConvertTime(d, zone).ToString("yyyy-MM-dd HH:mm zzz") : null,
             evidenceSource = evidence?.SourceUrl, lastChecked = evidence?.CheckedAtUtc, conflictingSource = evidence?.Conflict,
+            seriesSchedule = evidence?.SeriesSchedule,
             o.Event.CfpUrl, o.Event.EventUrl };
     }
 }
