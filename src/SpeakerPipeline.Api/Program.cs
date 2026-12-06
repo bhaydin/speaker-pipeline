@@ -64,7 +64,7 @@ app.Use(async (context, next) =>
     var writes = !HttpMethods.IsGet(context.Request.Method) &&
         !HttpMethods.IsHead(context.Request.Method) && !HttpMethods.IsOptions(context.Request.Method);
     if (app.Configuration.GetValue<bool>("Maintenance:FreezeWrites") && writes &&
-        !context.Request.Path.StartsWithSegments("/v1/admin/data"))
+        !context.Request.Path.StartsWithSegments("/v1/admin/data") && !DashboardAuthentication.IsLogoutEndpoint(context))
     {
         context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
         context.Response.Headers.RetryAfter = "300";

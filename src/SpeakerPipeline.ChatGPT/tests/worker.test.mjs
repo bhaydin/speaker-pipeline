@@ -73,12 +73,108 @@ test("the optional owner address is private display text only", async () => {
   assert.equal(login.searchParams.get("prompt"), "select_account");
 });
 
+test("disconnected integration links to its configured dashboard without contacting Microsoft or the pipeline", async t => {
+  const { env, send } = setup();
+  env.PIPELINE_ORIGIN = "https://another-pipeline.example.org";
+  const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected call"); });
+  const result = await send("/");
+  const page = await result.text();
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(result.status, 200);
+  assert.match(page, /<title>Speaker Pipeline — ChatGPT Integration<\/title>/);
+  assert.match(page, /role="status">Disconnected</);
+  assert.ok(page.includes('href="' + env.PIPELINE_ORIGIN + '/dashboard/"'));
+  assert.match(page, />Open Speaker Pipeline Dashboard<\/a>/);
+  assert.match(page, /its own Microsoft sign-in/);
+  assert.match(page, /Connect Microsoft account/);
+  assert.doesNotMatch(page, /action="\/disconnect"|Connected as|Expected owner/);
+});
+
+test("linked Site verifies the current account and handles denial and temporary outages without replacing its grant", async t => {
+  const { env, signIn, send, entries } = setup();
+  env.PLANNING_OWNER_LOGIN = "expected@example.org";
+  let session = () => Response.json({ connected: true });
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    const url = new URL(uri);
+    if (url.hostname === "login.microsoftonline.com")
+      return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+    assert.equal(url.href, api + "/v1/planning/session");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers.Authorization, "Bearer fixture-access");
+    return session();
+  });
+  assert.equal((await signIn()).status, 303);
+  const etag = [...entries.values()][0].etag;
+  const home = async () => {
+    const result = await send("/");
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    const page = await result.text();
+    assert.ok(page.includes('href="' + api + '/dashboard/"'));
+    assert.match(page, /Expected owner<\/dt><dd><bdi>expected@example.org/);
+    assert.doesNotMatch(page, /private-id|fixture-access|fixture-refresh|fixture-only|private-service-error/);
+    assert.equal([...entries.values()][0].etag, etag);
+    return page;
+  };
+  session = () => Response.json({ connected: true, ownerId: "private-id", accountLabel: "speaker+<test>&one@example.org" });
+  const connected = await home();
+  assert.match(connected, /role="status">Connected</);
+  assert.match(connected, /Connected as<\/dt><dd><bdi>speaker\+&lt;test&gt;&amp;one@example.org/);
+  assert.match(connected, /Choose another Microsoft account/);
+  assert.match(connected, /Disconnect ChatGPT/);
+
+  session = () => Response.json({ connected: true, ownerId: "private-id" });
+  assert.doesNotMatch(await home(), /Connected as/);
+  for (const status of [401, 403]) {
+    session = () => Response.json({ error: "private-service-error" }, { status });
+    const denied = await home();
+    assert.match(denied, /role="status">Reconnect needed</);
+    assert.match(denied, /Reconnect Microsoft account/);
+    assert.doesNotMatch(denied, /Connected as/);
+  }
+  session = () => Response.json({ error: "private-service-error" }, { status: 503 });
+  const unavailable = await home();
+  assert.match(unavailable, /Verification unavailable/);
+  assert.match(unavailable, /Retry verification/);
+  assert.doesNotMatch(unavailable, /Connected as|Reconnect needed/);
+});
+
+test("refresh rejection distinguishes an expired grant from a Site credential or service problem", async t => {
+  const { signIn, send, entries } = setup();
+  let error, status;
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    if (new URL(uri).origin === api) return Response.json({ connected: true });
+    if (init.body.get("grant_type") === "authorization_code")
+      return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+    assert.equal(init.body.get("grant_type"), "refresh_token");
+    return Response.json({ error, error_description: "sensitive-provider-detail" }, { status });
+  });
+  assert.equal((await signIn()).status, 303);
+  const etag = [...entries.values()][0].etag;
+  const later = Date.now() + 3600000;
+  t.mock.method(Date, "now", () => later);
+  for (const [providerError, httpStatus, expected] of [
+    ["invalid_grant", 400, "Reconnect needed"], ["interaction_required", 400, "Reconnect needed"],
+    ["consent_required", 400, "Reconnect needed"], ["invalid_client", 401, "Verification unavailable"],
+    ["invalid_client", 400, "Verification unavailable"], ["temporarily_unavailable", 503, "Verification unavailable"],
+  ]) {
+    error = providerError;
+    status = httpStatus;
+    const page = await (await send("/")).text();
+    assert.ok(page.includes('role="status">' + expected + '<'));
+    assert.ok(page.includes('href="' + api + '/dashboard/"'));
+    assert.doesNotMatch(page, /sensitive-provider-detail|fixture-refresh|fixture-only/);
+    assert.equal([...entries.values()][0].etag, etag);
+  }
+});
+
 test("invalid, mismatched and expired account forms point back to the Site without changing a grant", async t => {
   const { send, form, entries } = setup();
   const body = await form("/connect");
   const denied = async response => {
     assert.equal(response.status, 403);
-    assert.match(await response.text(), /href="\/"/);
+    const page = await response.text();
+    assert.match(page, /href="\/"/);
+    assert.ok(page.includes('href="' + api + '/dashboard/"'));
     assert.equal(entries.size, 0);
   };
   await denied(await send("/connect", "POST", body, undefined, "https://other.example.org"));
@@ -342,8 +438,10 @@ test("disconnect during account verification prevents an old callback from linki
   };
   assert.equal((await signIn()).status, 303);
   const disconnect = await form("/disconnect");
+  const connect = await form("/connect");
+  const state = new URL((await send("/connect", "POST", connect)).headers.get("location")).searchParams.get("state");
   reconnecting = true;
-  const callback = signIn();
+  const callback = send("/oauth/complete?code=fixture&state=" + state);
   await checking.promise;
   assert.equal((await send("/disconnect", "POST", disconnect, undefined, null)).status, 303);
   finish.resolve();

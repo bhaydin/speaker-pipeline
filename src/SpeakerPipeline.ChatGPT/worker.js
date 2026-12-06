@@ -96,42 +96,56 @@ async function fetchDirect(url, init) {
 }
 async function exchange(env, params) {
   const res = await fetchDirect(new URL("token", issuer(env)), { method: "POST",
+    signal: AbortSignal.timeout(10000),
     body: new URLSearchParams({ client_id: env.ENTRA_CLIENT_ID, client_secret: env.ENTRA_CLIENT_SECRET, scope: scope(env), ...params }) });
-  if (res.status === 429 || res.status >= 500) throw new Error("Microsoft token service unavailable.");
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const problem = res.status === 400 ? await res.json().catch(() => null) : null;
+    if (["invalid_grant", "interaction_required", "consent_required"].includes(problem?.error)) return null;
+    throw new Error("Microsoft token service unavailable.");
+  }
   const t = await res.json();
-  return typeof t.access_token === "string" && Number(t.expires_in) > 0 ?
-    { access: t.access_token, refresh: t.refresh_token, expires: Date.now() + 1000 * t.expires_in } : null;
+  if (typeof t.access_token !== "string" || !t.access_token || !(Number(t.expires_in) > 0))
+    throw new Error("Microsoft token response unavailable.");
+  return { access: t.access_token, refresh: t.refresh_token, expires: Date.now() + 1000 * t.expires_in };
+}
+async function planningSession(env, token) {
+  const response = await fetchDirect(origin(env.PIPELINE_ORIGIN) + "/v1/planning/session",
+    { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(10000) });
+  if (response.status === 401 || response.status === 403) return { state: "reconnect", status: response.status };
+  if (!response.ok) return { state: "unavailable" };
+  const session = await response.json();
+  if (session?.connected !== true) return { state: "unavailable" };
+  return { state: "connected", accountLabel: typeof session.accountLabel === "string" ? session.accountLabel.trim() : null };
 }
 async function completeSignIn(env, user, url) {
   const key = grantPath(user);
   let stage = "reading the saved sign-in request";
   try {
     const entry = await env.BUCKET.get(key);
-    if (!entry) return retryFromHome("The Site could not find your sign-in request.", 400);
+    if (!entry) return retryFromHome(env, "The integration could not find your sign-in request.", 400);
     const saved = await unseal(env, user, await entry.json());
     if (saved.phase !== "pending" || saved.state !== url.searchParams.get("state") || saved.expires <= Date.now() || !url.searchParams.get("code")) {
-      return retryFromHome("The sign-in request expired, was cancelled, or has already been used.", 400);
+      return retryFromHome(env, "The sign-in request expired, was cancelled, or has already been used.", 400);
     }
     stage = "claiming the sign-in request";
     const consumed = await replaceGrant(env, user, { phase: "redeeming" }, entry.etag);
-    if (!consumed) return retryFromHome("This sign-in has already been used.", 409);
+    if (!consumed) return retryFromHome(env, "This sign-in has already been used.", 409);
     stage = "exchanging the Microsoft sign-in code";
     const tokens = await exchange(env, { grant_type: "authorization_code", code: url.searchParams.get("code"), code_verifier: saved.verifier, redirect_uri: callback(env) });
-    if (!tokens?.refresh) return retryFromHome("Microsoft did not issue access for this connection.", 401);
+    if (!tokens?.refresh) return retryFromHome(env, "Microsoft did not issue access for this connection.", 401);
     stage = "checking the dashboard owner account";
-    const check = await fetchDirect(origin(env.PIPELINE_ORIGIN) + "/v1/planning/session", { headers: { Authorization: "Bearer " + tokens.access } });
-    if (check.status === 403) return retryFromHome("Select the Microsoft work or school account that owns the dashboard.", 403);
-    if (!check.ok || (await check.json())?.connected !== true) return retryFromHome("The dashboard could not verify the account.", 502);
+    const check = await planningSession(env, tokens.access);
+    if (check.state === "reconnect") return retryFromHome(env, "Select the Microsoft work or school account that owns Speaker Pipeline.", check.status);
+    if (check.state !== "connected") return retryFromHome(env, "Speaker Pipeline could not verify the connection. Try again shortly.", 502);
     stage = "saving the verified connection";
     const linked = await replaceGrant(env, user, { ...tokens, phase: "linked" }, consumed.etag, { phase: "linked" });
-    if (!linked) return retryFromHome("The connection changed while signing in.", 409);
+    if (!linked) return retryFromHome(env, "The connection changed while signing in.", 409);
     return redirect(origin(env.SITE_ORIGIN) + "/");
   } catch {
     // Upstream error text can contain the callback URL, code or token. Report the fixed stage only.
     const message = "Speaker Pipeline could not finish " + stage + ".";
     console.error(message);
-    return retryFromHome(message, 503);
+    return retryFromHome(env, message, 503);
   }
 }
 async function accessToken(env, user) {
@@ -172,7 +186,7 @@ async function invoke(env, user, name, args) {
   }
   if (args.slug && (!/^[^/\\?#\x00-\x1f]+$/u.test(args.slug) || [".", ".."].includes(args.slug))) return toolResult("Use the exact slug from a lookup.", true);
   const token = await accessToken(env, user);
-  if (!token) return toolResult("Connect your Microsoft dashboard owner account at " + origin(env.SITE_ORIGIN) + "/", true);
+  if (!token) return toolResult("Connect your Microsoft owner account in Speaker Pipeline — ChatGPT Integration at " + origin(env.SITE_ORIGIN) + "/", true);
   const { slug, etag, requestId, ...fields } = args;
   if (name === "add_lead_from_url" && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) return toolResult("Generate a UUID for this URL intake request.", true);
   const edition = "/opportunities/" + encodeURIComponent(slug ?? "");
@@ -191,7 +205,7 @@ async function invoke(env, user, name, args) {
     init.body = JSON.stringify(name === "add_lead_from_url" ? fields : { ...fields, idempotencyKey: key });
   }
   const response = await fetchDirect(url, init);
-  if (response.status === 401 || response.status === 403) return toolResult("Reconnect using the Microsoft dashboard owner account at " + origin(env.SITE_ORIGIN) + "/", true);
+  if (response.status === 401 || response.status === 403) return toolResult("Reconnect your Microsoft owner account in Speaker Pipeline — ChatGPT Integration at " + origin(env.SITE_ORIGIN) + "/", true);
   if (response.status === 412) return toolResult("This edition or submission changed. Read it again and resolve the difference with the speaker.", true);
   if (!response.ok) {
     const error = response.status === 400 ? await response.json().catch(() => ({})) : {};
@@ -213,7 +227,7 @@ async function mcp(request, env, user) {
   if (body.method !== "tools/call") return json({ ...envelope, error: { code: -32601, message: "Unknown method" } });
   if (!user) return msg("ChatGPT sign-in required.", 401);
   try { return json({ ...envelope, result: await invoke(env, user, body.params?.name, body.params?.arguments ?? {}) }); }
-  catch { return json({ ...envelope, result: toolResult("The planning connection is unavailable. Check the private Site connection and retry.", true) }); }
+  catch { return json({ ...envelope, result: toolResult("The connection is unavailable. Check Speaker Pipeline — ChatGPT Integration and retry.", true) }); }
 }
 
 const formContext = (user, path) => "account-form:" + user + ":" + path;
@@ -235,21 +249,91 @@ async function validAccountForm(request, env, user, path) {
   } catch { return false; }
 }
 const htmlHeaders = { ...safeHeaders, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://login.microsoftonline.com; base-uri 'none'" };
-function escapeHtmlText(text) {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+function escapeHtml(text) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
-function retryFromHome(message, status) {
-  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Speaker Pipeline</title><main><p>' + escapeHtmlText(message) + '</p><p><a href="/">Open Speaker Pipeline</a> to try again.</p></main></html>',
-    { status, headers: htmlHeaders });
+
+const pageStyles = `
+  :root { color-scheme: light; font-family: Inter, system-ui, sans-serif; color: #16383d; background: #f5f4ef; }
+  * { box-sizing: border-box; }
+  body { margin: 0; line-height: 1.55; }
+  .wrap { width: min(62rem, 100%); margin-inline: auto; padding-inline: clamp(1rem, 5vw, 3rem); }
+  header { background: #11363c; color: #fff; }
+  .brand { display: flex; gap: .7rem; align-items: center; padding-block: 1rem; font-weight: 650; }
+  .mark { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; background: #d5ecb2; color: #183d32; border-radius: .7rem; }
+  main { padding-block: clamp(2rem, 6vw, 4.5rem); }
+  h1 { font: normal clamp(2.25rem, 6vw, 3.6rem)/1.1 Georgia, serif; letter-spacing: -.035em; margin: 0 0 .75rem; }
+  h2 { font-size: 1.2rem; line-height: 1.3; margin: 0 0 .75rem; }
+  p { margin: 0 0 1rem; }
+  .intro { max-width: 38rem; font-size: 1.1rem; }
+  .panels { display: grid; grid-template-columns: 1fr 1.15fr; align-items: start; gap: 1rem; margin-top: 2rem; }
+  section { min-width: 0; background: #fff; padding: clamp(1rem, 3vw, 1.6rem); border: 1px solid #d3ded9; border-radius: .75rem; }
+  .status { display: inline-block; background: #edf1ee; padding: .2rem .7rem; border-radius: 1rem; font-weight: 650; }
+  .connected { background: #dff0d7; color: #215633; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+  a, button { font: inherit; font-weight: 650; color: #155b52; text-underline-offset: .2em; }
+  button, .primary { display: inline-block; border: 1px solid #859b94; border-radius: .45rem; padding: .6rem .9rem; background: white; cursor: pointer; }
+  .primary { background: #196b60; color: white; border-color: #196b60; text-decoration: none; }
+  button:hover { background: #edf3ed; }
+  .primary:hover { background: #104f46; }
+  :focus-visible { outline: 3px solid #94631f; outline-offset: 3px; }
+  dl { margin: .25rem 0 1rem; }
+  dt { color: #495e5d; font-size: .9rem; }
+  dd { margin: 0 0 .5rem; font-weight: 600; overflow-wrap: anywhere; }
+  @media (max-width: 42rem) { .panels { grid-template-columns: 1fr; } }
+`;
+
+function integrationPage(env, connection, status, headers = htmlHeaders) {
+  let dashboardAction;
+  try {
+    const url = escapeHtml(origin(env.PIPELINE_ORIGIN) + "/dashboard/");
+    dashboardAction = `<a class="primary" href="${url}" target="_blank" rel="noopener noreferrer">Open Speaker Pipeline Dashboard</a>`;
+  } catch {
+    dashboardAction = "<p>The dashboard address is unavailable.</p>";
+  }
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Speaker Pipeline — ChatGPT Integration</title><style>${pageStyles}</style></head><body>
+<header><div class="wrap brand"><span class="mark" aria-hidden="true">SP</span>Speaker Pipeline</div></header>
+<main class="wrap"><h1>ChatGPT Integration</h1>
+<p class="intro">Connect your Microsoft account to use Speaker Pipeline in ChatGPT and the Conference Planning project.</p>
+<div class="panels"><section><h2>Management dashboard</h2>
+<p>Review CFP deadlines, prioritize opportunities, and track submissions and outcomes.</p>
+<p>The dashboard opens in a new tab with its own Microsoft sign-in. Both interfaces use the same pipeline data.</p>
+${dashboardAction}</section><section>${connection}</section></div></main></body></html>`;
+  return new Response(html, { status, headers });
 }
+
+function retryFromHome(env, message, status) {
+  return integrationPage(env, `<h2>Check your connection</h2><p role="alert">${escapeHtml(message)}</p>
+    <a href="/">Return to ChatGPT Integration</a>`, status);
+}
+
 async function landing(env, user) {
-  const connected = (await env.BUCKET.head(grantPath(user)))?.customMetadata?.phase === "linked";
-  const owner = env.PLANNING_OWNER_LOGIN ? " <strong>" + escapeHtmlText(env.PLANNING_OWNER_LOGIN) + "</strong>" : "";
-  const label = connected ? "Microsoft account connected" : "Choose the Microsoft work or school account" + owner + " that owns the dashboard. If Microsoft shows a different account, select <strong>Use another account</strong>";
-  const connect = await accountForm(env, user, "/connect", connected ? "Choose another Microsoft account" : "Sign in with Microsoft");
-  const disconnect = connected ? await accountForm(env, user, "/disconnect", "Disconnect") : "";
-  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Speaker Pipeline</title><style>body{font:1.1rem/1.55 system-ui;color:#17263b;max-width:38rem;margin:12vh auto;padding:1.5rem}h1{font-size:2.5rem}button{font:inherit;padding:.6rem 1rem;background:#184655;color:white;border:0;border-radius:.3rem;cursor:pointer}form{margin:.8rem 0}</style><main><h1>Speaker Pipeline</h1><p>' + label + '.</p>' + connect + (connected ? '<p>In a ChatGPT chat or Conference Planning, select Speaker Pipeline and ask what’s open.</p>' + disconnect : '') + '</main></html>';
-  return new Response(html, { headers: { ...htmlHeaders, "referrer-policy": "same-origin" } });
+  const linked = (await env.BUCKET.head(grantPath(user)))?.customMetadata?.phase === "linked";
+  let session = { state: "disconnected" };
+  if (linked) {
+    try {
+      const token = await accessToken(env, user);
+      session = token ? await planningSession(env, token) : { state: "reconnect" };
+    } catch {
+      session = { state: "unavailable" };
+    }
+  }
+  const states = {
+    disconnected: ["Disconnected", "Choose the Microsoft work or school account that owns Speaker Pipeline.", "Connect Microsoft account"],
+    connected: ["Connected", "Select Speaker Pipeline in a chat or in Conference Planning to use your backlog.", "Choose another Microsoft account"],
+    reconnect: ["Reconnect needed", "Sign in again with the Microsoft work or school account that owns Speaker Pipeline.", "Reconnect Microsoft account"],
+    unavailable: ["Verification unavailable", "Speaker Pipeline could not check this connection. Try again shortly."],
+  };
+  const [status, description, action] = states[session.state];
+  const account = session.accountLabel ? `<dt>Connected as</dt><dd><bdi>${escapeHtml(session.accountLabel)}</bdi></dd>` : "";
+  const owner = env.PLANNING_OWNER_LOGIN ? `<dt>Expected owner</dt><dd><bdi>${escapeHtml(env.PLANNING_OWNER_LOGIN)}</bdi></dd>` : "";
+  const connect = action ? await accountForm(env, user, "/connect", action) : '<a href="/">Retry verification</a>';
+  const disconnect = linked ? await accountForm(env, user, "/disconnect", "Disconnect ChatGPT") : "";
+  return integrationPage(env, `<h2>Microsoft connection</h2><p class="status ${session.state}" role="status">${status}</p>
+    ${account || owner ? `<dl>${account}${owner}</dl>` : ""}<p>${description}</p>
+    <div class="actions">${connect}${disconnect}</div>`, 200, { ...htmlHeaders, "referrer-policy": "same-origin" });
 }
 export default { async fetch(request, env) {
   const url = new URL(request.url);
@@ -263,11 +347,11 @@ export default { async fetch(request, env) {
     const accountAction = url.pathname === "/connect" || url.pathname === "/disconnect";
     if (accountAction && request.method === "GET") return redirect(origin(env.SITE_ORIGIN) + "/");
     if (accountAction && request.method === "POST") {
-      if (!await validAccountForm(request, env, user, url.pathname)) return retryFromHome("This account form could not be verified.", 403);
+      if (!await validAccountForm(request, env, user, url.pathname)) return retryFromHome(env, "This account form could not be verified.", 403);
       if (url.pathname === "/connect") return await startSignIn(env, user);
       await env.BUCKET.delete(grantPath(user));
       return redirect(origin(env.SITE_ORIGIN) + "/");
     }
     return msg("Page unavailable.", 404);
-  } catch { return msg("The planning connection is unavailable. Check the Site configuration and try again.", 503); }
+  } catch { return retryFromHome(env, "The connection is temporarily unavailable. Try again shortly.", 503); }
 } };

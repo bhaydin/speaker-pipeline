@@ -121,16 +121,40 @@ public static class DashboardAuthentication
            && string.Equals(principal.FindFirstValue("tid"), tenant, StringComparison.OrdinalIgnoreCase)
            && string.Equals(principal.FindFirstValue("oid"), owner, StringComparison.OrdinalIgnoreCase);
 
+    internal static string? AccountLabel(ClaimsPrincipal principal)
+    {
+        foreach (var type in new[] { "preferred_username", "email", "name" })
+        {
+            if (principal.FindFirstValue(type)?.Trim() is { Length: > 0 } label && !Guid.TryParse(label, out _))
+                return label;
+        }
+        return null;
+    }
+
+    internal static string? IntegrationOrigin(string? value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+            || uri.HostNameType != UriHostNameType.Dns || uri.IsLoopback || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
+            return null;
+        var origin = uri.GetLeftPart(UriPartial.Authority);
+        return value.Equals(origin, StringComparison.OrdinalIgnoreCase) || value.Equals(origin + "/", StringComparison.OrdinalIgnoreCase)
+            ? origin : null;
+    }
+
     private static bool HasBearer(HttpContext context)
         => context.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class LogoutEndpoint;
+    internal static bool IsLogoutEndpoint(HttpContext context)
+        => context.GetEndpoint()?.Metadata.GetMetadata<LogoutEndpoint>() is not null;
 
     public static IApplicationBuilder UseDashboardCsrf(this IApplicationBuilder app)
         => app.Use(async (context, next) =>
         {
             var unsafeMethod = !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)
                 && !HttpMethods.IsOptions(context.Request.Method);
-            if (unsafeMethod && context.User.Identity?.IsAuthenticated == true && !HasBearer(context)
-                && (context.Request.Path.StartsWithSegments("/v1") || context.Request.Path == "/dashboard/logout"))
+            if (unsafeMethod && context.User.Identity?.IsAuthenticated == true
+                && (IsLogoutEndpoint(context) || context.Request.Path.StartsWithSegments("/v1") && !HasBearer(context)))
             {
                 try { await context.RequestServices.GetRequiredService<IAntiforgery>().ValidateRequestAsync(context); }
                 catch (AntiforgeryValidationException)
@@ -146,15 +170,19 @@ public static class DashboardAuthentication
     public static void MapDashboard(this WebApplication app)
     {
         if (!app.Configuration.GetValue<bool>("Dashboard:Enabled")) return;
-        app.MapGet("/v1/dashboard/session", (HttpContext context, IAntiforgery antiforgery) =>
+        app.MapGet("/v1/dashboard/session", async (HttpContext context, IAntiforgery antiforgery) =>
         {
             var section = app.Configuration.GetSection("Dashboard");
-            var authenticated = IsOwner(context.User, section["TenantId"]!, section["OwnerObjectId"]!);
+            var cookie = await context.AuthenticateAsync(CookieScheme);
+            var authenticated = cookie.Succeeded && IsOwner(cookie.Principal, section["TenantId"]!, section["OwnerObjectId"]!);
+            if (authenticated) context.User = cookie.Principal!; // Bind antiforgery to the same cookie principal.
             context.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new
             {
                 authenticated,
-                name = authenticated ? context.User.Identity?.Name : null,
+                name = authenticated ? cookie.Principal!.Identity?.Name : null,
+                accountLabel = authenticated ? AccountLabel(cookie.Principal!) : null,
+                integrationOrigin = authenticated ? IntegrationOrigin(section["IntegrationOrigin"]) : null,
                 requestToken = authenticated ? antiforgery.GetAndStoreTokens(context).RequestToken : null,
                 loginUrl = "/dashboard/login",
             });
@@ -179,9 +207,18 @@ public static class DashboardAuthentication
         {
             await context.SignOutAsync(CookieScheme);
             return Results.NoContent();
-        }).RequireAuthorization(OwnerPolicy);
-        app.MapGet("/dashboard/access-denied", () => Results.Content(
-            "This dashboard is restricted to its owner. Sign in with the configured personal account.", "text/plain")).AllowAnonymous();
+        }).WithMetadata(new LogoutEndpoint()).RequireAuthorization(OwnerPolicy);
+        app.MapGet("/dashboard/access-denied", () => Results.Content("""
+            <!doctype html>
+            <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>Sign-in unsuccessful · Speaker Pipeline — Dashboard</title><link rel="stylesheet" href="/dashboard/app.css"></head>
+            <body><main class="boot account-page"><span class="brand-mark" aria-hidden="true">SP</span>
+            <p class="interface-title">Speaker Pipeline — Dashboard</p><h1>Dashboard sign-in was unsuccessful.</h1>
+            <p>Choose the Microsoft work or school account that owns this dashboard to manage speaking opportunities and submissions.</p>
+            <p>Dashboard sign-in and the ChatGPT integration are separate. Both use the same speaking pipeline.</p>
+            <a class="button primary" href="/dashboard/login">Choose a Microsoft account</a>
+            <a href="/dashboard/">Return to dashboard</a></main></body></html>
+            """, "text/html; charset=utf-8", statusCode: StatusCodes.Status403Forbidden)).AllowAnonymous();
         app.MapFallbackToFile("/dashboard/{*path:nonfile}", "dashboard/index.html");
     }
 }

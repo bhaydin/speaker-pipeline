@@ -1,30 +1,56 @@
 @inject DashboardClient Api
 @inject NavigationManager Navigation
 
-<PageTitle>Speaker pipeline</PageTitle>
+<PageTitle>Speaker Pipeline — Dashboard</PageTitle>
 <div class="shell">
     <aside class="rail">
-        <a class="brand" href="/dashboard/" aria-label="Speaker pipeline home"><span class="brand-mark">SP</span><span>Speaker<br /><strong>pipeline</strong></span></a>
-        <nav aria-label="Main navigation">
-            <button class="@TabClass("board")" @onclick='() => SetTab("board")'><span>▦</span> Opportunities <small>@opportunities.Count</small></button>
-            <button class="@TabClass("catalog")" @onclick='() => SetTab("catalog")'><span>▤</span> Talk catalog <small>@catalog.Talks.Count</small></button>
-            <button class="@TabClass("health")" @onclick='() => SetTab("health")'><span>◉</span> Pipeline health</button>
-        </nav>
-        <div class="rail-bottom"><span class="eyebrow">YOUR WORKSPACE</span><p>Milwaukee → anywhere</p><small>Chicago as a second departure point</small></div>
+        <a class="brand" href="/dashboard/" aria-label="Speaker Pipeline Dashboard home"><span class="brand-mark" aria-hidden="true">SP</span><span>Speaker<br /><strong>Pipeline</strong></span></a>
+        @if (session?.Authenticated == true)
+        {
+            <nav aria-label="Main navigation">
+                <button class="@TabClass("board")" @onclick='() => SetTab("board")'><span aria-hidden="true">▦</span> Opportunities <small>@opportunities.Count</small></button>
+                <button class="@TabClass("catalog")" @onclick='() => SetTab("catalog")'><span aria-hidden="true">▤</span> Talk catalog <small>@catalog.Talks.Count</small></button>
+                <button class="@TabClass("health")" @onclick='() => SetTab("health")'><span aria-hidden="true">◉</span> Pipeline health</button>
+            </nav>
+            <div class="rail-bottom"><span class="eyebrow">YOUR WORKSPACE</span><p>Milwaukee → anywhere</p><small>Chicago as a second departure point</small></div>
+        }
     </aside>
     <main>
-        <header class="topbar"><span class="eyebrow">SPEAKING / @TabTitle</span><div class="workspace-account"><span class="owner"><span class="owner-dot"></span>@(session?.Name ?? "Your private workspace")</span>@if (session?.Authenticated == true) { <button class="text-button" @onclick="SignOut">Sign out ↗</button> }</div></header>
+        <header class="topbar">
+            <span class="interface-title">Speaker Pipeline — Dashboard</span>
+            @if (session?.Authenticated == true)
+            {
+                <div class="workspace-account" aria-label="Dashboard account" role="group">
+                    <span class="owner"><span class="owner-dot" aria-hidden="true"></span>@(session.AccountLabel is { } label ? $"Signed in as {label}" : "Signed in with Microsoft")</span>
+                    <button class="text-button" disabled="@busy" @onclick="() => EndSession(true)">Switch Microsoft account</button>
+                    <button class="text-button" disabled="@busy" @onclick="() => EndSession(false)">Sign out</button>
+                    @if (session.IntegrationOrigin is { } integration)
+                    {
+                        <div class="integration-account"><a class="integration-link" href="@integration" rel="noreferrer">Manage ChatGPT Integration</a><small>Separate Microsoft connection</small></div>
+                    }
+                </div>
+            }
+        </header>
         @if (loading)
         {
-            <div class="empty-state" role="status"><span class="eyebrow">GETTING THINGS READY</span><h1>Opening your pipeline.</h1><p>Loading opportunities and talk history.</p></div>
+            <div class="empty-state" role="status"><p>Opening your dashboard…</p></div>
         }
-        else if (session is { Authenticated: false })
+        else if (session is null)
         {
-            <div class="empty-state"><span class="eyebrow">YOUR PRIVATE WORKSPACE</span><h1>Your next stage.</h1><p>Sign in with your personal account to open the pipeline.</p><button class="button primary" @onclick="SignIn">Sign in</button></div>
+            <div class="empty-state account-page"><h1>We couldn’t check your sign-in.</h1><p role="alert">Your dashboard session is unavailable. Try again to open your workspace.</p><button class="button primary" @onclick="Refresh">Retry</button></div>
+        }
+        else if (!session.Authenticated)
+        {
+            <div class="empty-state account-page">
+                <p class="auth-state">Dashboard · Signed out</p><h1>Your speaking dashboard</h1>
+                <p>Review CFP deadlines, prioritize speaking opportunities, and track submissions and outcomes.</p>
+                <p>Sign in with the Microsoft work or school account that owns this pipeline. The ChatGPT integration connects separately and uses the same data.</p>
+                <a class="button primary" href="/dashboard/login">Sign in with Microsoft</a>
+            </div>
         }
         else
         {
-            <section class="page-heading"><div><span class="eyebrow">@HeadingLabel</span><h1>@Heading</h1><p>@Description</p></div><button class="button secondary" disabled="@busy" @onclick="Refresh">↻ Refresh</button></section>
+            <section class="page-heading"><div><h1>@Heading</h1><p>@Description</p></div><button class="button secondary" disabled="@busy" @onclick="Refresh">↻ Refresh</button></section>
             @if (error is not null) { <div class="notice error" role="alert">@error <button @onclick="() => error = null" aria-label="Dismiss error">×</button></div> }
             @if (notice is not null) { <div class="notice success" role="status">@notice</div> }
             @if (tab == "board")
@@ -124,7 +150,7 @@
         }
     </main>
 </div>
-@if (selected is { } current)
+@if (session?.Authenticated == true && selected is { } current)
 {
     <div class="dialog-backdrop" @onclick="Close"><section class="detail-dialog" role="dialog" aria-modal="true" aria-labelledby="detail-title" @onclick:stopPropagation>
         <header><span class="eyebrow">OPPORTUNITY DETAILS</span><button class="icon-button" @onclick="Close" aria-label="Close details">×</button></header>
@@ -209,27 +235,45 @@
     private FeedbackReason? reason;
     private DateTimeOffset now = DateTimeOffset.UtcNow;
     private int detailRequest;
-    private string TabTitle => tab == "catalog" ? "TALK CATALOG" : tab == "health" ? "HEALTH" : "OPPORTUNITIES";
-    private string HeadingLabel => tab == "catalog" ? "YOUR BODY OF WORK" : tab == "health" ? "THE SYSTEM BEHIND THE SCENES" : "FROM POSSIBILITY TO THE STAGE";
-    private string Heading => tab == "catalog" ? "Built to be shared." : tab == "health" ? "A quieter, healthier pipeline." : "Your next stage.";
-    private string Description => tab == "catalog" ? "One evolving talk. Every version and venue, in context." : tab == "health" ? "See what ran, what changed, and what needs attention." : "Good opportunities, grounded in your talks. Your decisions stay yours.";
+    private string Heading => tab == "catalog" ? "Talk catalog" : tab == "health" ? "Pipeline health" : "Speaking opportunities";
+    private string Description => tab == "catalog" ? "Review your talks, versions, and past deliveries." : tab == "health" ? "See what ran, what changed, and what needs attention." : "Review CFP deadlines, prioritize your backlog, and track submissions and outcomes.";
     private IEnumerable<OpportunityStatus> VisibleColumns => showReview ? [OpportunityStatus.Review] : AllColumns.Where(c => showInactive || !Inactive.Contains(c));
     protected override async Task OnInitializedAsync() => await Refresh();
     private async Task Refresh()
     {
+        loading = true;
+        session = null;
         try
         {
             error = null; now = DateTimeOffset.UtcNow;
             session = await Api.GetSessionAsync();
-            if (!session.Authenticated) return;
+            if (!session.Authenticated) { ClearPrivateView(); return; }
             opportunities = await Api.GetOpportunitiesAsync();
             catalog = await Api.GetCatalogAsync();
             legacyTalks = await Api.GetLegacyTalksAsync();
             runs = await Api.GetRunsAsync();
         }
-        catch (HttpRequestException) { error = "The pipeline could not be reached. Refresh to try again."; }
+        catch (HttpRequestException ex) { HandleRequestFailure(ex, "The pipeline could not be reached. Refresh to try again."); }
         catch (InvalidOperationException ex) { error = ex.Message; }
-        finally { loading = false; }
+        catch (Exception ex) when (ex is TaskCanceledException or System.Text.Json.JsonException)
+        { error = "The pipeline could not be loaded. Refresh to try again."; }
+        finally { if (session is null) ClearPrivateView(); loading = false; }
+    }
+    private void ClearPrivateView()
+    {
+        opportunities = []; catalog = new(); legacyTalks = []; runs = []; history = []; submissions = [];
+        selected = null; detailRequest++; notice = null;
+    }
+    private static bool AccessDenied(HttpRequestException ex) => ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+    private void ExpireSession()
+    {
+        ClearPrivateView();
+        session = new(false, null, null, "/dashboard/login");
+    }
+    private void HandleRequestFailure(HttpRequestException ex, string message)
+    {
+        if (AccessDenied(ex)) ExpireSession();
+        else error = message;
     }
     private void SetTab(string value) { tab = value; search = ""; notice = null; }
     private void ToggleReview() { showReview = !showReview; EnsureVisibleColumn(); }
@@ -279,7 +323,7 @@
         var loadHistory = Api.GetHistoryAsync(item.Slug);
         var loadSubmissions = Api.GetSubmissionsAsync(item.Slug);
         try { await Task.WhenAll(loadHistory, loadSubmissions); }
-        catch (HttpRequestException) { if (request == detailRequest) error = "Some history or submission details could not be loaded. Reopen the opportunity to try again."; }
+        catch (HttpRequestException ex) { if (request == detailRequest) HandleRequestFailure(ex, "Some history or submission details could not be loaded. Reopen the opportunity to try again."); }
         if (request != detailRequest) return;
         if (loadHistory.IsCompletedSuccessfully) history = await loadHistory;
         if (loadSubmissions.IsCompletedSuccessfully) submissions = await loadSubmissions;
@@ -316,9 +360,10 @@
             selected = updated; notes = updated.UserNotes ?? ""; repeatOverride = updated.RepeatTalkOverride;
             notice = "Saved to your backlog."; pendingStatus = null; correctingFeedbackId = null; reason = null; feedbackText = "";
             try { history = await Api.GetHistoryAsync(updated.Slug); }
-            catch (HttpRequestException) { error = "Saved. Reopen the opportunity to refresh its history."; }
+            catch (HttpRequestException ex) { HandleRequestFailure(ex, "Saved. Reopen the opportunity to refresh its history."); }
         }
         catch (DashboardConflictException ex) { uncertain.Remove(item.Slug); error = ex.Message; await RefreshSelected(item.Slug); }
+        catch (HttpRequestException ex) when (AccessDenied(ex)) { ExpireSession(); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             uncertain[item.Slug] = (item, command);
@@ -339,7 +384,7 @@
                 history = await Api.GetHistoryAsync(slug);
             }
         }
-        catch (HttpRequestException) { error = "The latest state could not be loaded. Close the details and refresh before trying again."; }
+        catch (HttpRequestException ex) { HandleRequestFailure(ex, "The latest state could not be loaded. Close the details and refresh before trying again."); }
     }
     private Task MoveSelected() => pendingStatus == OpportunityStatus.Dropped ? Act(OpportunityAction.Drop) : Act(OpportunityAction.SetStatus, pendingStatus);
     private Task SaveNotes() => Act(OpportunityAction.SaveNotes, note: notes);
@@ -366,8 +411,12 @@
     {
         busy = true; error = null; notice = null;
         try { catalog = await Api.ReviewCatalogAsync(review); notice = "Catalog review saved."; }
-        catch (DashboardConflictException ex) { catalog = await Api.GetCatalogAsync(); error = ex.Message; }
-        catch (HttpRequestException) { error = "The catalog review could not be saved. Refresh and review the latest facts."; }
+        catch (DashboardConflictException ex)
+        {
+            try { catalog = await Api.GetCatalogAsync(); error = ex.Message; }
+            catch (HttpRequestException refreshError) { HandleRequestFailure(refreshError, "The latest catalog could not be loaded. Refresh to try again."); }
+        }
+        catch (HttpRequestException ex) { HandleRequestFailure(ex, "The catalog review could not be saved. Refresh and review the latest facts."); }
         finally { busy = false; }
     }
     private async Task DropOnColumn(OpportunityStatus column)
@@ -378,6 +427,26 @@
         await Open(item); pendingStatus = column;
         if (column is not (OpportunityStatus.Dropped or OpportunityStatus.NotPursuing or OpportunityStatus.Monitor)) await MoveSelected();
     }
-    private async Task SignOut() { try { await Api.SignOutAsync(); Navigation.NavigateTo("/dashboard/", true); } catch (HttpRequestException) { error = "Sign out could not be confirmed. Please try again."; } }
-    private void SignIn() => Navigation.NavigateTo(session?.LoginUrl ?? "/dashboard/login", true);
+    private async Task EndSession(bool switchAccount)
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            await Api.SignOutAsync();
+            ClearPrivateView();
+            session = null;
+            Navigation.NavigateTo(switchAccount ? "/dashboard/login" : "/dashboard/", forceLoad: true);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            ClearPrivateView();
+            session = null;
+            loading = true;
+            StateHasChanged();
+            await Refresh();
+            if (session?.Authenticated == true) error = "You are still signed in. Try signing out again.";
+        }
+        finally { busy = false; }
+    }
 }

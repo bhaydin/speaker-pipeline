@@ -10,6 +10,27 @@ namespace SpeakerPipeline.Api.Tests;
 public sealed class DashboardClientTests
 {
     [Fact]
+    public async Task Switching_accounts_posts_the_current_dashboard_verification_token_to_logout()
+    {
+        using var handler = new CallbackHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { authenticated = true, accountLabel = "speaker@example.org",
+                    integrationOrigin = "https://planning.example.org", requestToken = "synthetic-csrf" }) };
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/dashboard/logout", request.RequestUri!.AbsolutePath);
+            Assert.Equal("synthetic-csrf", Assert.Single(request.Headers.GetValues("X-CSRF-TOKEN")));
+            return new(HttpStatusCode.NoContent);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new("https://dashboard.example.org") };
+        var client = new DashboardClient(http);
+        var session = await client.GetSessionAsync();
+        Assert.Equal("https://planning.example.org", session.IntegrationOrigin);
+        Assert.Equal("speaker@example.org", session.AccountLabel);
+        await client.SignOutAsync();
+    }
+
+    [Fact]
     public async Task A_server_failure_after_an_append_is_a_retriable_unconfirmed_outcome()
     {
         var item = new OpportunityRecord
