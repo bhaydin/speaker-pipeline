@@ -45,8 +45,36 @@ public sealed class DashboardOidcCallbackTests
         var session = await browser.GetFromJsonAsync<Session>("/v1/dashboard/session");
         Assert.True(session!.Authenticated);
         Assert.Equal("Fictional owner", session.Name);
+        Assert.Equal("speaker@example.org", session.AccountLabel);
         Assert.False(string.IsNullOrWhiteSpace(session.RequestToken));
         Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/v1/events")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancelled_or_denied_account_switch_leaves_no_previous_dashboard_session(bool cancel)
+    {
+        using var provider = new FakeIdentityProvider();
+        await using var basis = new TestWebApplicationFactory();
+        await using var app = Configure(basis, provider);
+        using var browser = Browser(app);
+        var first = await ChallengeAsync(browser, provider);
+        using var accepted = await browser.PostAsync("/signin-dashboard", Callback(first.State));
+        var session = await browser.GetFromJsonAsync<Session>("/v1/dashboard/session");
+        Assert.True(session!.Authenticated);
+        using var signOut = new HttpRequestMessage(HttpMethod.Post, "/dashboard/logout");
+        signOut.Headers.Add("X-CSRF-TOKEN", session.RequestToken);
+        using var cleared = await browser.SendAsync(signOut);
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+
+        var next = await ChallengeAsync(browser, provider);
+        provider.TokenOwner = Other;
+        using var form = cancel
+            ? new FormUrlEncodedContent(new Dictionary<string, string> { ["state"] = next.State, ["error"] = "access_denied" })
+            : Callback(next.State);
+        using var rejected = await browser.PostAsync("/signin-dashboard", form);
+        await AssertRejectedAsync(browser, rejected);
     }
 
     [Theory]
@@ -163,7 +191,7 @@ public sealed class DashboardOidcCallbackTests
             })));
 
     private sealed record Challenge(string State, string[] Cookies);
-    private sealed record Session(bool Authenticated, string? Name, string? RequestToken);
+    private sealed record Session(bool Authenticated, string? Name, string? RequestToken, string? AccountLabel);
 
     /// <summary>Replaces only the remote provider transport; middleware, cookies, signatures and PKCE remain real.</summary>
     private sealed class FakeIdentityProvider : HttpMessageHandler
@@ -171,7 +199,7 @@ public sealed class DashboardOidcCallbackTests
         private readonly RSA _signingKey = RSA.Create(2048);
         private readonly RSA _wrongKey = RSA.Create(2048);
         public string TokenTenant { get; init; } = Tenant;
-        public string TokenOwner { get; init; } = Owner;
+        public string TokenOwner { get; set; } = Owner;
         public string? InvalidToken { get; init; }
         public string Nonce { get; set; } = "";
         public string Challenge { get; set; } = "";
@@ -209,7 +237,8 @@ public sealed class DashboardOidcCallbackTests
             var claims = new[]
             {
                 new Claim("tid", TokenTenant), new Claim("oid", TokenOwner), new Claim("sub", "fictional-subject"),
-                new Claim("name", "Fictional owner"), new Claim("nonce", InvalidToken == "nonce" ? "wrong-nonce" : Nonce),
+                new Claim("name", "Fictional owner"), new Claim("preferred_username", "speaker@example.org"),
+                new Claim("nonce", InvalidToken == "nonce" ? "wrong-nonce" : Nonce),
                 new Claim("iat", EpochTime.GetIntDate(now).ToString(System.Globalization.CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
             };
             var key = new RsaSecurityKey(InvalidToken == "signature" ? _wrongKey : _signingKey) { KeyId = "fictional-signing-key" };

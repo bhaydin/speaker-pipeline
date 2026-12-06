@@ -25,12 +25,13 @@ public sealed class PlanningEndpointsTests
     private const string Issuer = "https://login.microsoftonline.com/" + Tenant + "/v2.0";
 
     [Theory]
-    [InlineData(Owner, Client, Audience, "Planning.Manage", 200)]
+    [InlineData(Owner, Client, Audience, "Planning.Manage", 200, null)]
+    [InlineData(Owner, Client, Audience, "Planning.Manage", 200, "speaker@example.org")]
     [InlineData(Client, Client, Audience, "Planning.Manage", 403)]
     [InlineData(Owner, Owner, Audience, "Planning.Manage", 403)]
     [InlineData(Owner, Client, Client, "Planning.Manage", 401)]
     [InlineData(Owner, Client, Audience, "User.Read", 403)]
-    public async Task Planning_routes_require_the_signed_delegated_owner_and_registered_client(string oid, string azp, string aud, string scope, int status)
+    public async Task Planning_routes_require_the_signed_delegated_owner_and_registered_client(string oid, string azp, string aud, string scope, int status, string? username = null)
     {
         using var rsa = RSA.Create(2048);
         var signingKey = new RsaSecurityKey(rsa) { KeyId = "planning-test" };
@@ -49,13 +50,16 @@ public sealed class PlanningEndpointsTests
             })));
         using var http = factory.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync("/v1/planning/session")).StatusCode);
-        var claims = new[] { new Claim("tid", Tenant), new Claim("oid", oid), new Claim("azp", azp), new Claim("scp", scope) };
+        var claims = new List<Claim> { new("tid", Tenant), new("oid", oid), new("azp", azp), new("scp", scope) };
+        if (username is not null) claims.Add(new("preferred_username", username));
         var token = new JwtSecurityToken(Issuer, aud, claims, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5), new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256));
         http.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(token));
         using var result = await http.GetAsync("/v1/planning/session");
         Assert.Equal(status, (int)result.StatusCode);
         if (status != 200) return;
-        Assert.Equal(Owner, (await result.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ownerId").GetString());
+        var session = await result.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(Owner, session.GetProperty("ownerId").GetString());
+        Assert.Equal(username, session.GetProperty("accountLabel").GetString());
         var page = await http.GetFromJsonAsync<JsonElement>("/v1/planning/opportunities");
         var item = Assert.Single(page.GetProperty("items").EnumerateArray());
         var slug = item.GetProperty("slug").GetString();

@@ -44,6 +44,8 @@ the production catalog credential.
 
 ## Owner dashboard setup
 
+The **Speaker Pipeline — Dashboard** is the management interface for opportunities, CFP deadlines, and submissions. Its Microsoft sign-in creates the dashboard cookie. The private **ChatGPT Integration** links a separate delegated Microsoft grant for the plugin. The signed-in dashboard owner can open the integration from the account navigation. Configure the reciprocal link and verify both destinations using the [production entry points](chatgpt-planning.md#production-entry-points).
+
 The owner authorized retaining the existing hosting and machine API
 authentication while using the owner's personal tenant for dashboard sign-in.
 Hosting and dashboard identity are separate; the hosting tenant must not be

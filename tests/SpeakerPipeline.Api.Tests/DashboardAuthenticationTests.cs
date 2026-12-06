@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -20,6 +21,34 @@ public sealed class DashboardAuthenticationTests
 {
     private const string Tenant = "11111111-1111-1111-1111-111111111111";
     private const string Owner = "22222222-2222-2222-2222-222222222222";
+    private const string SiteOrigin = "https://planning.example.org";
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(SiteOrigin, SiteOrigin)]
+    [InlineData(SiteOrigin + "/", SiteOrigin)]
+    [InlineData("http://planning.example.org", null)]
+    [InlineData("https://user@planning.example.org", null)]
+    [InlineData("https://planning.example.org/connect", null)]
+    [InlineData("https://planning.example.org/?next=elsewhere", null)]
+    [InlineData("https://planning.example.org/#here", null)]
+    public void Only_a_configured_HTTPS_origin_becomes_a_navigation_link(string? value, string? expected)
+        => Assert.Equal(expected, DashboardAuthentication.IntegrationOrigin(value));
+
+    [Theory]
+    [InlineData("speaker@example.org", "other@example.org", "Fictional speaker", "speaker@example.org")]
+    [InlineData(" ", "other@example.org", "Fictional speaker", "other@example.org")]
+    [InlineData(null, null, "Fictional speaker", "Fictional speaker")]
+    [InlineData(null, null, Owner, null)]
+    [InlineData(null, null, null, null)]
+    public void Account_label_uses_only_display_claims(string? username, string? email, string? name, string? expected)
+    {
+        var identity = new ClaimsIdentity([new Claim("oid", Owner)], "test", "oid", "roles");
+        if (username is not null) identity.AddClaim(new Claim("preferred_username", username));
+        if (email is not null) identity.AddClaim(new Claim("email", email));
+        if (name is not null) identity.AddClaim(new Claim("name", name));
+        Assert.Equal(expected, DashboardAuthentication.AccountLabel(new ClaimsPrincipal(identity)));
+    }
 
     [Theory]
     [InlineData(Tenant, Owner, true, true)]
@@ -32,39 +61,54 @@ public sealed class DashboardAuthenticationTests
         Assert.Equal(expected, DashboardAuthentication.IsOwner(new ClaimsPrincipal(identity), Tenant, Owner));
     }
 
-    [Fact]
-    public async Task Cookie_mutations_require_csrf_and_logout_clears_the_session()
+    [Theory]
+    [InlineData("/dashboard/logout", false)]
+    [InlineData("/dashboard/logout/", true)]
+    public async Task Cookie_mutations_require_csrf_and_logout_clears_the_session(string logoutPath, bool freezeWrites)
     {
         await using var basis = new TestWebApplicationFactory();
-        await using var app = Configure(basis);
+        await using var app = Configure(basis, freezeWrites);
         using var client = app.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
         var initial = await client.GetFromJsonAsync<Session>("/v1/dashboard/session");
-        Assert.False(initial!.Authenticated);
+        Assert.Equal(new Session(false, null, null, null), initial);
         using var login = await client.GetAsync("/dashboard/login");
         Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
         var session = await client.GetFromJsonAsync<Session>("/v1/dashboard/session");
         Assert.True(session!.Authenticated);
+        Assert.Equal(SiteOrigin, session.IntegrationOrigin);
+        Assert.Equal("Local owner", session.AccountLabel);
         Assert.False(string.IsNullOrWhiteSpace(session.RequestToken));
-        using var rejected = await client.PostAsync("/dashboard/logout", null);
+        using var rejected = await client.PostAsync(logoutPath, null);
         Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
-        using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/dashboard/logout");
+        Assert.True((await client.GetFromJsonAsync<Session>("/v1/dashboard/session"))!.Authenticated);
+        if (freezeWrites)
+        {
+            using var write = new HttpRequestMessage(HttpMethod.Post, "/v1/events") { Content = JsonContent.Create(new { }) };
+            write.Headers.Add("X-CSRF-TOKEN", session.RequestToken);
+            using var frozen = await client.SendAsync(write);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, frozen.StatusCode);
+        }
+        using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, logoutPath);
         logoutRequest.Headers.Add("X-CSRF-TOKEN", session.RequestToken);
         using var logout = await client.SendAsync(logoutRequest);
         Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
-        Assert.False((await client.GetFromJsonAsync<Session>("/v1/dashboard/session"))!.Authenticated);
+        Assert.Equal(initial, await client.GetFromJsonAsync<Session>("/v1/dashboard/session"));
     }
 
     [Fact]
     public async Task Existing_machine_bearer_api_keeps_working_with_dashboard_enabled()
     {
         await using var basis = new TestWebApplicationFactory();
-        await using var app = Configure(basis);
+        await using var app = Configure(basis).WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.AddSingleton<IClaimsTransformation, OwnerBearerClaims>()));
         using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", "dev");
         using var request = new HttpRequestMessage(HttpMethod.Get, "/v1/events");
-        request.Headers.Authorization = new("Bearer", "dev");
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.False((await client.GetFromJsonAsync<Session>("/v1/dashboard/session"))!.Authenticated);
+        using var session = await client.GetAsync("/v1/dashboard/session");
+        Assert.True(session.Headers.CacheControl?.NoStore);
+        Assert.Equal(new Session(false, null, null, null), await session.Content.ReadFromJsonAsync<Session>());
     }
 
     [Theory]
@@ -129,15 +173,46 @@ public sealed class DashboardAuthenticationTests
         using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
         using var response = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("<base href=\"/dashboard/\"", await response.Content.ReadAsStringAsync());
+        var page = await response.Content.ReadAsStringAsync();
+        Assert.Contains("<base href=\"/dashboard/\"", page);
+        Assert.Contains("Speaker Pipeline — Dashboard", page);
+        Assert.DoesNotContain(SiteOrigin, page);
     }
 
-    private static WebApplicationFactory<Program> Configure(TestWebApplicationFactory basis)
+    [Fact]
+    public async Task Denied_page_offers_dashboard_account_chooser_without_private_details()
+    {
+        await using var basis = new TestWebApplicationFactory();
+        await using var app = Configure(basis);
+        using var client = app.CreateClient();
+        using var response = await client.GetAsync("/dashboard/access-denied");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Speaker Pipeline — Dashboard", page);
+        Assert.Contains("href=\"/dashboard/login\"", page);
+        Assert.DoesNotContain(SiteOrigin, page);
+        Assert.DoesNotContain(Tenant, page);
+        Assert.DoesNotContain(Owner, page);
+    }
+
+    private static WebApplicationFactory<Program> Configure(TestWebApplicationFactory basis, bool freezeWrites = false)
         => basis.WithWebHostBuilder(builder => builder
+            .UseSetting("Maintenance:FreezeWrites", freezeWrites.ToString())
             .UseSetting("Dashboard:Enabled", "true")
             .UseSetting("Dashboard:AllowLocalSignIn", "true")
             .UseSetting("Dashboard:TenantId", Tenant)
-            .UseSetting("Dashboard:OwnerObjectId", Owner));
+            .UseSetting("Dashboard:OwnerObjectId", Owner)
+            .UseSetting("Dashboard:IntegrationOrigin", SiteOrigin));
 
-    private sealed record Session(bool Authenticated, string? RequestToken);
+    private sealed record Session(bool Authenticated, string? RequestToken, string? AccountLabel, string? IntegrationOrigin);
+
+    private sealed class OwnerBearerClaims : IClaimsTransformation
+    {
+        public Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
+        {
+            if (principal.Identity is ClaimsIdentity { AuthenticationType: "Bearer" } identity && !identity.HasClaim("tid", Tenant))
+                identity.AddClaims([new Claim("tid", Tenant), new Claim("oid", Owner), new Claim("preferred_username", "speaker@example.org")]);
+            return Task.FromResult(principal);
+        }
+    }
 }

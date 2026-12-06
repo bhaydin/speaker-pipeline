@@ -6,7 +6,8 @@ using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Dashboard;
 
-public sealed record DashboardSession(bool Authenticated, string? Name, string? RequestToken, string? LoginUrl);
+public sealed record DashboardSession(bool Authenticated, string? Name, string? RequestToken, string? LoginUrl,
+    string? AccountLabel = null, string? IntegrationOrigin = null);
 
 public sealed class DashboardClient(HttpClient http)
 {
@@ -18,6 +19,7 @@ public sealed class DashboardClient(HttpClient http)
 
     public async Task<DashboardSession> GetSessionAsync()
     {
+        _requestToken = null;
         var session = await http.GetFromJsonAsync<DashboardSession>("/v1/dashboard/session", Json)
             ?? throw new InvalidOperationException("The sign-in session could not be loaded.");
         _requestToken = session.RequestToken;
@@ -69,7 +71,7 @@ public sealed class DashboardClient(HttpClient http)
         if (response.StatusCode == HttpStatusCode.PreconditionFailed)
             throw new DashboardConflictException("This opportunity changed elsewhere. Its latest state has been loaded; review it before trying again.");
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            throw new InvalidOperationException("Your session has expired or access was denied. Sign in again.");
+            response.EnsureSuccessStatusCode();
         if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout)
             throw new HttpRequestException("The command result could not be confirmed.", null, response.StatusCode);
         if (!response.IsSuccessStatusCode)

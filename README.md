@@ -50,10 +50,13 @@ model access; they do not need direct pipeline Table Storage access.
 
 The agent projects use the Microsoft Agent Framework ecosystem and
 `Microsoft.Extensions.AI.IChatClient`; **Azure Functions hosts the workload** and
-Foundry supplies model inference. A private ChatGPT Site hosts the Speaker Pipeline
-MCP plugin. It reads and updates opportunities through the owner-authorized Azure
-API. The separate Azure Functions MCP adapter runs locally. OpenClaw and calendar
-integrations remain future work. [ChatGPT setup and release](docs/chatgpt-planning.md)
+Foundry supplies model inference. The **Speaker Pipeline — Dashboard** manages
+opportunities, CFP deadlines, and submissions. The private **ChatGPT Integration**
+connects Microsoft for the Speaker Pipeline plugin. Each interface authenticates
+separately and uses the same Azure pipeline. See the
+[production entry points and setup guide](docs/chatgpt-planning.md#production-entry-points).
+The separate Azure Functions MCP adapter runs locally. OpenClaw and calendar
+integrations remain future work.
 
 ## Build and local development
 

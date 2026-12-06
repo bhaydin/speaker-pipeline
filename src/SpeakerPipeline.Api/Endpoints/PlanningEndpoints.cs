@@ -23,7 +23,12 @@ internal static class PlanningEndpoints
             catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
         });
-        group.MapGet("/session", (ClaimsPrincipal user) => new { connected = true, ownerId = user.FindFirstValue("oid") });
+        group.MapGet("/session", (ClaimsPrincipal user) => new
+        {
+            connected = true,
+            ownerId = user.FindFirstValue("oid"),
+            accountLabel = DashboardAuthentication.AccountLabel(user),
+        });
         group.MapGet("/opportunities", async ([AsParameters] PlanningSearch query, IOpportunityRepository repo, TimeProvider clock, CancellationToken ct) =>
             query.Execute(await repo.GetAllAsync(ct), clock.GetUtcNow()));
         group.MapGet("/opportunities/{slug}", async (string slug, IOpportunityRepository repo, ISubmissionRepository submissions, TimeProvider clock, CancellationToken ct) =>
