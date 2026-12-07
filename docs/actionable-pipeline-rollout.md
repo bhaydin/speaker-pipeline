@@ -83,6 +83,14 @@ in; the owner can read data; cookie writes without CSRF tokens return 400; and
 machine bearer requests still work. On a phone, every card action is available
 through the detail drawer and status selector. Drag-and-drop is optional.
 
+### Using the opportunities board
+
+**Active work** opens with **Submit now**, **Drafting**, and **Outreach**. Use **Backlog** for new opportunities and those you are monitoring. **Follow-up** holds accepted talks, submitted proposals, and edition follow-ups. **Review inbox** and **Inactive** have their own views. To move a card to a different view, open its details and choose the destination under **Move to**.
+
+Search from any of the three main views to find opportunities across all three. Each result shows its current status. Clear the search to return to the selected board. Searches in Review inbox and Inactive stay within those views.
+
+Use **CFPs closing within 14 days** to see confirmed organizer deadlines across Active work and Backlog, earliest first. A snoozed opportunity still appears with its snooze date. A date-only deadline keeps the organizer's published date and indicates that the time is unannounced. On mobile, the column selector opens on the first populated action column and remembers an explicit choice when the same browser tab reloads.
+
 ## One authoritative migration
 
 1. Capture existing configuration and tested packages privately. Provision the
