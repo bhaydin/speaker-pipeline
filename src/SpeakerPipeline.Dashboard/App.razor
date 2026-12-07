@@ -2,6 +2,9 @@
 @inject NavigationManager Navigation
 @using Microsoft.JSInterop
 @inject IJSRuntime JS
+@implements IDisposable
+
+@{ var renderTime = DateTimeOffset.UtcNow; }
 
 <PageTitle>Speaker Pipeline — Dashboard</PageTitle>
 <div class="shell">
@@ -54,8 +57,8 @@
             @if (tab == "board")
             {
                 var columns = BoardLayout.Columns(view);
-                var revisits = OpportunityRevisits.Find(opportunities, now);
-                var closing = BoardLayout.ClosingSoon(opportunities, now);
+                var revisits = OpportunityRevisits.Find(opportunities, renderTime);
+                var closing = BoardLayout.ClosingSoon(opportunities, renderTime);
                 var searching = !string.IsNullOrWhiteSpace(search);
                 <nav class="board-views" aria-label="Board views">
                     <div class="primary-views">
@@ -79,7 +82,7 @@
                 </nav>
                 @if (!searching && !showClosing)
                 {
-                    <div class="mobile-columns"><label>Column <select @bind="mobileColumn" @bind:after="RememberColumn">
+                    <div class="mobile-columns"><label>Column <select @bind="MobileColumn" @bind:after="PersistBoardSelection">
                         @foreach (var column in columns)
                         {
                             <option value="@column">@BoardLayout.Label(column) (@BoardLayout.Lane(opportunities, column, rankFilter, sort).Count)</option>
@@ -89,7 +92,7 @@
                 @if (!showClosing)
                 {
                     <div class="toolbar board-tools">
-                        <label class="search"><span aria-hidden="true">⌕</span><input type="search" aria-label="@SearchLabel" placeholder="@SearchLabel" @bind="search" @bind:event="oninput" /></label>
+                        <label class="search"><span aria-hidden="true">⌕</span><input type="search" aria-label="@SearchLabel" placeholder="@SearchPlaceholder" @bind="search" @bind:event="oninput" /></label>
                         @if (searching) { <button class="text-button" @onclick='() => search = ""'>Clear search</button> }
                         <details class="board-filters"><summary>Filters@(rankFilter.Length > 0 || sort != "deadline" ? " · Applied" : "")</summary>
                             <div class="filter-fields">
@@ -110,7 +113,7 @@
                         <p role="status">@results.Count @(results.Count == 1 ? "opportunity" : "opportunities") · @(showClosing ? "Earliest deadline first" : SearchScope)</p>
                         @foreach (var item in results)
                         {
-                            <BoardCard @key="item.Slug" Item="item" Now="now" CfpDate="@Deadline(item.Event)" EventDate="@EventDates(item.Event)" ShowStatus="true" OnOpen="Open" />
+                            <BoardCard @key="item.Slug" Item="item" Now="renderTime" SnoozeDate="@SnoozeDate(item)" CfpDate="@Deadline(item.Event)" EventDate="@EventDates(item.Event)" ShowStatus="true" OnOpen="Open" />
                         }
                     </section>
                 }
@@ -120,11 +123,11 @@
                         @foreach (var column in columns)
                         {
                             var items = BoardLayout.Lane(opportunities, column, rankFilter, sort);
-                            <section class="column @(column == mobileColumn ? "mobile-selected" : "")" @ondragover:preventDefault @ondrop="() => DropOnColumn(column)">
+                            <section class="column @(column == MobileColumn ? "mobile-selected" : "")" @ondragover:preventDefault @ondrop="() => DropOnColumn(column)">
                                 <header><span class="column-dot @column.ToString().ToLowerInvariant()" aria-hidden="true"></span><h2>@BoardLayout.Label(column)</h2><span class="count">@items.Count</span></header>
                                 @foreach (var item in items)
                                 {
-                                    <BoardCard @key="item.Slug" Item="item" Now="now" CfpDate="@Deadline(item.Event)" EventDate="@EventDates(item.Event)" Draggable="true" OnDrag="slug => draggedSlug = slug" OnOpen="Open" />
+                                    <BoardCard @key="item.Slug" Item="item" Now="renderTime" SnoozeDate="@SnoozeDate(item)" CfpDate="@Deadline(item.Event)" EventDate="@EventDates(item.Event)" Draggable="true" OnDrag="slug => draggedSlug = slug" OnOpen="Open" />
                                 }
                                 @if (items.Count == 0)
                                 {
@@ -198,7 +201,7 @@
 {
     <div class="dialog-backdrop" @onclick="Close"><section class="detail-dialog" role="dialog" aria-modal="true" aria-labelledby="detail-title" @onclick:stopPropagation>
         <header><span class="eyebrow">OPPORTUNITY DETAILS</span><button class="icon-button" @onclick="Close" aria-label="Close details">×</button></header>
-        <h2 id="detail-title">@current.Event.Name</h2><div class="detail-badges"><span>@BoardLayout.Label(current.Status)</span>@if (current.SystemVerdict is { } verdict) { <span>Pipeline: @verdict</span> }@if (current.DoNotResurface) { <span>Do not resurface</span> }@if (current.SnoozedUntilUtc is { } snoozed && current.IsSnoozed(now)) { <span>Snoozed until @CentralTime(snoozed)</span> }@if (current.RecordedSubmissionStatus is { } recorded) { <span>Submission record: @recorded</span> }</div>
+        <h2 id="detail-title">@current.Event.Name</h2><div class="detail-badges"><span>@BoardLayout.Label(current.Status)</span><span>@(current.PlacementSource switch { PlacementSource.Pipeline => "Pipeline managed", PlacementSource.Migration => "Preserved placement", _ => "Your placement" })</span>@if (current.SystemVerdict is { } verdict) { <span>Pipeline: @verdict</span> }@if (current.DoNotResurface) { <span>Do not resurface</span> }@if (current.SnoozedUntilUtc is { } snoozed && current.IsSnoozed(renderTime)) { <span>Snoozed until @CentralTime(snoozed)</span> }@if (current.RecordedSubmissionStatus is { } recorded) { <span>Submission record: @recorded</span> }</div>
         @if (error is not null) { <div class="notice error" role="alert">@error</div> }
         @if (notice is not null) { <div class="notice success" role="status">@notice</div> }
         @if (uncertain.ContainsKey(current.Slug))
@@ -206,7 +209,7 @@
             <button class="button secondary" disabled="@busy" @onclick="() => RetryAction(current.Slug)">Check and retry the last action</button>
         }
         <dl class="facts"><div><dt>CFP closes</dt><dd>@Deadline(current.Event)</dd></div><div><dt>Event</dt><dd>@EventDates(current.Event)</dd></div><div><dt>Location</dt><dd>@(current.Event.Format == EventFormat.Virtual ? "Virtual" : current.Event.Location ?? "Unknown")</dd></div><div><dt>Links</dt><dd>@if (SafeUrl(current.Event.CfpUrl) is { } cfp) { <a href="@cfp" target="_blank" rel="noopener noreferrer">CFP ↗</a> } @if (SafeUrl(current.Event.EventUrl) is { } url) { <a href="@url" target="_blank" rel="noopener noreferrer">Event ↗</a> }</dd></div></dl>
-        <p>CFP status · @(CfpAvailability.IsConfirmedOpen(current.Event, now) ? "Confirmed open" : current.Event.CfpStatus switch {
+        <p>CFP status · @(CfpAvailability.IsConfirmedOpen(current.Event, renderTime) ? "Confirmed open" : current.Event.CfpStatus switch {
             CfpStatus.Closed => "Closed", CfpStatus.NotYetOpen => "Not yet open", CfpStatus.RevalidateLive => "Conflicting sources", _ => "Needs verification" })</p>
         @if (current.Event.CfpEvidence is { } evidence && SafeUrl(evidence.SourceUrl) is { } source)
         {
@@ -276,7 +279,7 @@
     private IReadOnlyList<OpportunityHistoryEntry> history = [];
     private IReadOnlyList<SubmissionRecord> submissions = [];
     private OpportunityRecord? selected;
-    private bool loading = true, busy, showClosing, boardSelectionLoaded, explicitColumn, repeatOverride;
+    private bool loading = true, busy, showClosing, boardSelectionLoaded, repeatOverride;
     private BoardView view = BoardView.ActiveWork;
     private string tab = "board", search = "", notes = "", feedbackText = "";
     private string rankFilter = "", sort = "deadline";
@@ -284,10 +287,15 @@
     private string? error, notice, draggedSlug, correctingFeedbackId;
     private string legacySlug = "", canonicalId = "", reviewDeliveryId = "", reviewPrecision = "unknown", reviewDeliveryStatus = "planned", reviewCity = "", reviewSeries = "", reviewAlias = "";
     private DateTime? reviewDate;
-    private OpportunityStatus mobileColumn = OpportunityStatus.SubmitNow;
+    private OpportunityStatus? chosenColumn;
+    private OpportunityStatus MobileColumn
+    {
+        get => chosenColumn ?? BoardLayout.InitialColumn(opportunities, view, rankFilter);
+        set => chosenColumn = value;
+    }
     private OpportunityStatus? pendingStatus;
     private FeedbackReason? reason;
-    private DateTimeOffset now = DateTimeOffset.UtcNow;
+    private Timer? boardClock;
     private int detailRequest;
     private string Heading => tab == "catalog" ? "Talk catalog" : tab == "health" ? "Pipeline health" : "Speaking opportunities";
     private string Description => tab == "catalog" ? "Review your talks, versions, and past deliveries." : tab == "health" ? "See what ran, what changed, and what needs attention." : "Review CFP deadlines, prioritize your backlog, and track submissions and outcomes.";
@@ -298,6 +306,12 @@
         _ => "Active work, Backlog and Follow-up",
     };
     private string SearchLabel => $"Search opportunities in {SearchScope}";
+    private string SearchPlaceholder => view switch
+    {
+        BoardView.Review => "Search Review inbox",
+        BoardView.Inactive => "Search inactive opportunities",
+        _ => "Search by event or topic",
+    };
     private string Pressed(BoardView group) => !showClosing && view == group ? "true" : "false";
     private RenderFragment AccountActions => @<text>
         <button class="text-button" disabled="@busy" @onclick="() => EndSession(true)">Switch Microsoft account</button>
@@ -308,13 +322,28 @@
         }
     </text>;
     protected override async Task OnInitializedAsync() => await Refresh();
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!loading && tab == "board" && session?.Authenticated == true)
+        {
+            var interval = TimeSpan.FromMinutes(1);
+            boardClock ??= new Timer(TickBoardClock, null, interval, interval);
+        }
+        else
+        {
+            boardClock?.Dispose();
+            boardClock = null;
+        }
+    }
+    private void TickBoardClock(object? state) => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => boardClock?.Dispose();
     private async Task Refresh()
     {
         loading = true;
         session = null;
         try
         {
-            error = null; now = DateTimeOffset.UtcNow;
+            error = null;
             session = await Api.GetSessionAsync();
             if (!session.Authenticated) { ClearPrivateView(); return; }
             opportunities = await Api.GetOpportunitiesAsync();
@@ -356,20 +385,14 @@
         showClosing = false;
         if (view == next) return;
         view = next;
-        mobileColumn = BoardLayout.InitialColumn(opportunities, view);
-        explicitColumn = false;
-        await PersistBoardSelection();
-    }
-    private async Task RememberColumn()
-    {
-        explicitColumn = true;
+        chosenColumn = null;
         await PersistBoardSelection();
     }
     private async Task PersistBoardSelection()
     {
         try
         {
-            var selection = explicitColumn ? $"{view}/{mobileColumn}" : view.ToString();
+            var selection = chosenColumn is { } column ? $"{view}/{column}" : view.ToString();
             await JS.InvokeVoidAsync("sessionStorage.setItem", BoardStorageKey, selection);
         }
         catch (JSException) { /* Browser storage can be disabled. Keep the current in-memory selection. */ }
@@ -388,14 +411,12 @@
                     view = group;
                     if (parts.Length == 2 && Enum.TryParse<OpportunityStatus>(parts[1], out var column) && BoardLayout.Columns(group).Contains(column))
                     {
-                        mobileColumn = column;
-                        explicitColumn = true;
+                        chosenColumn = column;
                     }
                 }
             }
             catch (JSException) { /* Browser storage can be disabled. Use the default view. */ }
         }
-        if (!explicitColumn) mobileColumn = BoardLayout.InitialColumn(opportunities, view);
     }
     private string TabClass(string value) => tab == value ? "nav-item selected" : "nav-item";
     private bool Matches(string value) => string.IsNullOrWhiteSpace(search) || value.Contains(search, StringComparison.OrdinalIgnoreCase);
@@ -417,6 +438,7 @@
         _ => item.CfpDeadline is { } listed ? listed.ToString("MMM d, yyyy") + " (unverified)" : "unannounced",
     };
     private static string CentralTime(DateTimeOffset d) => TimeZoneInfo.ConvertTime(d, Central).ToString("MMM d, h:mm tt") + " Central";
+    private static string? SnoozeDate(OpportunityRecord item) => item.SnoozedUntilUtc is { } date ? TimeZoneInfo.ConvertTime(date, Central).ToString("MMM d, yyyy") : null;
     private static string DeliveryDate(CatalogDelivery d) => d.DatePrecision switch { "year" => d.Date?.ToString("yyyy") ?? "Year unknown", "month" => d.Date?.ToString("MMM yyyy") ?? "Month unknown", "day" => LocalDate(d.Date), _ => "Date unconfirmed" };
     private static string EventDates(EventRecord e) => e.EventDateStart is null ? "Event date unknown" : LocalDate(e.EventDateStart) + (e.EventDateEnd is { } end && end.Date != e.EventDateStart.Value.Date ? " – " + LocalDate(end) : "");
     private static string ReasonLabel(FeedbackReason value) => value switch { FeedbackReason.WrongAudience => "Wrong audience", FeedbackReason.TooFar => "Too far", FeedbackReason.BadTiming => "Bad timing", FeedbackReason.AlreadySpokeThere => "Already spoke there", FeedbackReason.NotMyTopic => "Not my topic", _ => "Other" };

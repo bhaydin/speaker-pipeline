@@ -25,7 +25,7 @@
         <footer>
             <span>@(Item.Event.Format == EventFormat.Virtual ? "Virtual" : Item.Event.Location ?? "Location to confirm")</span>
             @if (Item.DoNotResurface) { <span>Suppressed</span> }
-            else if (Item.IsSnoozed(Now)) { <span>Snoozed until @Item.SnoozedUntilUtc?.ToString("MMM d, yyyy")</span> }
+            else if (Item.IsSnoozed(Now)) { <span>Snoozed until @SnoozeDate</span> }
         </footer>
     </div>
 </article>
@@ -33,6 +33,7 @@
 @code {
     [Parameter, EditorRequired] public OpportunityRecord Item { get; set; } = default!;
     [Parameter, EditorRequired] public DateTimeOffset Now { get; set; }
+    [Parameter] public string? SnoozeDate { get; set; }
     [Parameter, EditorRequired] public string CfpDate { get; set; } = "";
     [Parameter, EditorRequired] public string EventDate { get; set; } = "";
     [Parameter] public bool ShowStatus { get; set; }

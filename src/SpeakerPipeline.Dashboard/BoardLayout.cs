@@ -45,10 +45,10 @@ public static class BoardLayout
         _ => status.ToString(),
     };
 
-    public static OpportunityStatus InitialColumn(IEnumerable<OpportunityRecord> items, BoardView view)
+    public static OpportunityStatus InitialColumn(IEnumerable<OpportunityRecord> items, BoardView view, string rankFilter = "")
     {
         var columns = Columns(view);
-        var populated = items.Select(item => item.Status).ToHashSet();
+        var populated = items.Where(item => MatchesRank(item, rankFilter)).Select(item => item.Status).ToHashSet();
         return columns.FirstOrDefault(populated.Contains, columns[0]);
     }
 
@@ -68,8 +68,11 @@ public static class BoardLayout
     private static string SearchText(OpportunityRecord item) => string.Join(" ", item.Event.Name, item.Event.Location,
         string.Join(" ", item.Event.FocusFit), item.ProposedTalkAngle, item.OwnerNextAction, item.UserNotes);
 
+    private static bool MatchesRank(OpportunityRecord item, string rankFilter) =>
+        rankFilter.Length == 0 || rankFilter == (item.OwnerPriority?.ToString() ?? "unranked");
+
     private static IReadOnlyList<OpportunityRecord> FilterAndSort(IEnumerable<OpportunityRecord> items, string rankFilter, string sort) =>
-        items.Where(item => rankFilter.Length == 0 || rankFilter == (item.OwnerPriority?.ToString() ?? "unranked"))
+        items.Where(item => MatchesRank(item, rankFilter))
             .OrderBy(item => sort == "priority" ? item.OwnerPriority ?? int.MaxValue : 0)
             .ThenBy(item => item.Event.CfpDeadline ?? DateTimeOffset.MaxValue)
             .ThenBy(item => item.Event.Name, StringComparer.OrdinalIgnoreCase)

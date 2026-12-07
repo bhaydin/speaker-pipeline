@@ -29,6 +29,20 @@ public sealed class BoardLayoutTests
     }
 
     [Theory]
+    [InlineData("1", OpportunityStatus.Drafting)]
+    [InlineData("unranked", OpportunityStatus.Outreach)]
+    [InlineData("3", OpportunityStatus.SubmitNow)]
+    public void Initial_column_uses_the_selected_rank_and_falls_back_when_no_items_match(string rank, OpportunityStatus expected)
+    {
+        var items = new[] {
+            Item("submit", OpportunityStatus.SubmitNow) with { OwnerPriority = 2 },
+            Item("draft", OpportunityStatus.Drafting) with { OwnerPriority = 1 },
+            Item("contact", OpportunityStatus.Outreach),
+        };
+        Assert.Equal(expected, BoardLayout.InitialColumn(items, BoardView.ActiveWork, rank));
+    }
+
+    [Theory]
     [InlineData(BoardView.ActiveWork)]
     [InlineData(BoardView.Backlog)]
     [InlineData(BoardView.FollowUp)]
@@ -93,6 +107,15 @@ public sealed class BoardLayoutTests
         Assert.False(BoardLayout.IsClosingSoon(Item("next-day", OpportunityStatus.New, published.AddDays(1), CfpDeadlinePrecision.DateOnly), Now));
         var cutoffDay = new DateTimeOffset(Now.UtcDateTime.Date, TimeSpan.Zero);
         Assert.False(BoardLayout.IsClosingSoon(Item("recheck", OpportunityStatus.New, cutoffDay, CfpDeadlinePrecision.DateOnly), Now));
+    }
+
+    [Fact]
+    public void The_same_deadline_leaves_the_list_when_the_clock_reaches_the_cutoff()
+    {
+        var cutoff = Now.AddMinutes(1);
+        var item = Item("closing", OpportunityStatus.SubmitNow, cutoff);
+        Assert.Equal(item, Assert.Single(BoardLayout.ClosingSoon([item], Now)));
+        Assert.Empty(BoardLayout.ClosingSoon([item], cutoff));
     }
 
     [Fact]
