@@ -1,0 +1,42 @@
+<article class="card" draggable="@(Draggable ? "true" : "false")" @ondragstart="() => OnDrag.InvokeAsync(Item.Slug)" @ondragend="() => OnDrag.InvokeAsync(null)">
+    <div class="card-content">
+        <h3><button class="card-open" @onclick="() => OnOpen.InvokeAsync(Item)">@Item.Event.Name</button></h3>
+        @if (ShowStatus) { <span class="card-status">@BoardLayout.Label(Item.Status)</span> }
+        @if (Item.Status == OpportunityStatus.Submitted)
+        {
+            <p class="card-dates"><strong>Submission</strong> · @(Item.RecordedSubmissionStatus switch { SubmissionStatus.InReview => "In review", { } value => value.ToString(), _ => "No recorded status" })</p>
+        }
+        else if (Item.Status is OpportunityStatus.Accepted or OpportunityStatus.Delivered or OpportunityStatus.Rejected or OpportunityStatus.Dropped or OpportunityStatus.NotPursuing)
+        {
+            <p class="card-dates"><strong>Event</strong> · @EventDate</p>
+        }
+        else
+        {
+            <p class="card-dates"><strong>CFP</strong> · @CfpDate
+                @if (BoardLayout.IsClosingSoon(Item, Now)) { <span class="deadline-badge">Closing soon</span> }
+            </p>
+        }
+        @if (!string.IsNullOrWhiteSpace(Item.OwnerNextAction)) { <p class="card-action">@Item.OwnerNextAction</p> }
+        @if (Item.OwnerPriority is { } rank) { <span class="talk-chip">Priority @rank</span> }
+        @if (Item.PlacementSource != PlacementSource.Pipeline && Item.LatestDecisionId is not null && Item.LastSeenDecisionId != Item.LatestDecisionId)
+        {
+            <p class="verdict-badge">Pipeline now says @Item.SystemVerdict</p>
+        }
+        <footer>
+            <span>@(Item.Event.Format == EventFormat.Virtual ? "Virtual" : Item.Event.Location ?? "Location to confirm")</span>
+            @if (Item.DoNotResurface) { <span>Suppressed</span> }
+            else if (Item.IsSnoozed(Now)) { <span>Snoozed until @Item.SnoozedUntilUtc?.ToString("MMM d, yyyy")</span> }
+        </footer>
+    </div>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public OpportunityRecord Item { get; set; } = default!;
+    [Parameter, EditorRequired] public DateTimeOffset Now { get; set; }
+    [Parameter, EditorRequired] public string CfpDate { get; set; } = "";
+    [Parameter, EditorRequired] public string EventDate { get; set; } = "";
+    [Parameter] public bool ShowStatus { get; set; }
+    [Parameter] public bool Draggable { get; set; }
+    [Parameter] public EventCallback<OpportunityRecord> OnOpen { get; set; }
+    [Parameter] public EventCallback<string?> OnDrag { get; set; }
+}
