@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
+    <PackageReference Include="Microsoft.Extensions.Validation" />
     <ProjectReference Include="..\SpeakerPipeline.Core\SpeakerPipeline.Core.csproj" />
   </ItemGroup>
 </Project>

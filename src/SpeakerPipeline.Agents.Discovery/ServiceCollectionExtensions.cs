@@ -27,13 +27,20 @@ public static class ServiceCollectionExtensions
         }).ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
         services.AddTransient<ISourceAdapter>(sp => sp.GetRequiredService<WatchlistSource>());
 
-        // Targeted search-discovery. Provider-neutral (ISearchAdapter); Google
-        // Programmable Search is the only concrete adapter today. SearchSource
-        // no-ops when Search:Enabled is false, so registering it is always safe.
+        // Both the scheduled source and the health check resolve this selection.
         services.AddOptions<SearchOptions>()
             .Bind(configuration.GetSection(SearchOptions.SectionName));
-        services.AddHttpClient<ISearchAdapter, GoogleProgrammableSearchAdapter>(c =>
-            c.Timeout = TimeSpan.FromSeconds(20)).RemoveAllLoggers();
+        services.AddHttpClient<GoogleProgrammableSearchAdapter>(ConfigureSearchClient)
+            .ConfigurePrimaryHttpMessageHandler(CreateSearchHandler).RemoveAllLoggers();
+        services.AddHttpClient<TavilySearchAdapter>(ConfigureSearchClient)
+            .ConfigurePrimaryHttpMessageHandler(CreateSearchHandler).RemoveAllLoggers();
+        services.AddTransient<ISearchAdapter>(sp =>
+            sp.GetRequiredService<IOptions<SearchOptions>>().Value.Provider?.Trim().ToLowerInvariant() switch
+            {
+                "googleprogrammablesearch" => sp.GetRequiredService<GoogleProgrammableSearchAdapter>(),
+                "tavily" => sp.GetRequiredService<TavilySearchAdapter>(),
+                _ => new UnsupportedSearchProvider(),
+            });
         services.AddHttpClient<SearchSource>(c =>
         {
             c.Timeout = TimeSpan.FromSeconds(20);
@@ -99,7 +106,7 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IOptions<DiscoveryOptions>>(),
             sp.GetRequiredService<IOptions<SearchOptions>>(),
             sp.GetRequiredService<ILogger<DiscoveryAgent>>(), sp.GetRequiredService<DiscoveryDiagnostics>(),
-            sp.GetRequiredService<TrackedCfpRechecks>()));
+            sp.GetRequiredService<TrackedCfpRechecks>(), sp.GetRequiredService<TimeProvider>()));
 
         // Manual ingestion lane: shares the discovery extraction model + reconcile
         // primitives; fetches a single vouched-for URL at a lower floor.
@@ -116,5 +123,17 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<ILogger<EventIngestor>>()));
 
         return services;
+    }
+
+    private static void ConfigureSearchClient(HttpClient client) => client.Timeout = TimeSpan.FromSeconds(20);
+    private static HttpMessageHandler CreateSearchHandler() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+
+    private sealed class UnsupportedSearchProvider : ISearchAdapter
+    {
+        public Task<SearchQueryResult> SearchAsync(string query, int maxResults, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(new SearchQueryResult([], "unsupported_provider", Attempted: false, StopRun: true));
+        }
     }
 }

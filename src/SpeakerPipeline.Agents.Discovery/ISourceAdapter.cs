@@ -10,8 +10,7 @@ namespace SpeakerPipeline.Agents.Discovery;
 /// <param name="Source">Which source this page belongs to.</param>
 /// <param name="Content">Normalized page text.</param>
 /// <param name="DiscoveredVia">
-/// The search query that surfaced this page, for traceability. Null for
-/// deliberately-watched pages.
+/// Search provenance label. Contains no query text. Null for deliberately watched pages.
 /// </param>
 /// <param name="MinConfidence">
 /// Optional per-page extraction-confidence floor (0–10). Search sources set a
@@ -27,7 +26,7 @@ public sealed record SourcePage(
 
 /// <summary>
 /// A candidate the discovery agent should reconcile into the tracker. Carries
-/// the reconcile routing (URL, source, discovering query) plus <em>either</em> a
+/// the reconcile routing (URL, source, search provenance) plus <em>either</em> a
 /// raw <see cref="SourcePage"/> that still needs LLM extraction, <em>or</em> a
 /// pre-extracted <see cref="ExtractedEvent"/> from a structured feed that
 /// bypasses the model entirely. Exactly one of <see cref="Page"/> and
@@ -41,7 +40,7 @@ public sealed record DiscoveryCandidate
     /// <summary>Which source this candidate belongs to (drives SourceSeenOn on the event).</summary>
     public required SourceSeenOn Source { get; init; }
 
-    /// <summary>The search query that surfaced this candidate, for traceability. Null for watched/structured sources.</summary>
+    /// <summary>Search provenance label. Null for watched or structured sources.</summary>
     public string? DiscoveredVia { get; init; }
 
     /// <summary>Raw page needing LLM extraction (watchlist, targeted search). Null for structured feeds.</summary>

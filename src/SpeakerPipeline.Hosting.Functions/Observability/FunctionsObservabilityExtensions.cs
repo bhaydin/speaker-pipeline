@@ -1,9 +1,11 @@
 using Azure.Monitor.OpenTelemetry.AspNetCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using OpenTelemetry;
 using OpenTelemetry.Instrumentation.Http;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+using SpeakerPipeline.Agents.Discovery;
 using SpeakerPipeline.Telegram;
 
 namespace SpeakerPipeline.Hosting.Functions.Observability;
@@ -27,6 +29,10 @@ public static class FunctionsObservabilityExtensions
         var aiConnection = configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"];
 
         void ConfigureResource(ResourceBuilder rb) => rb.AddService(ServiceName);
+
+        // SearchSource's typed client fetches candidate pages. Even the host/path of a result
+        // can disclose the organizer, so suppress the dependency span for each GET and redirect.
+        services.AddHttpClient(nameof(SearchSource)).AddHttpMessageHandler(() => new SearchPageTraceSuppression());
 
         // Hardening: redact the Telegram bot token from outbound HTTP spans. The
         // Bot API carries the token in the URL path, so without this it would land
@@ -63,5 +69,14 @@ public static class FunctionsObservabilityExtensions
         }
 
         return services;
+    }
+
+    private sealed class SearchPageTraceSuppression : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var scope = SuppressInstrumentationScope.Begin();
+            return await base.SendAsync(request, ct);
+        }
     }
 }

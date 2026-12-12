@@ -8,12 +8,13 @@ namespace SpeakerPipeline.Agents.Discovery;
 public sealed record SearchHit(string Url, string? Title, string? Snippet, string Query);
 
 /// <summary>
-/// Provider-neutral targeted search. The concrete adapter (Google Programmable
-/// Search first) is swappable for Bing / SerpAPI / Brave / Tavily / Exa without
-/// touching the discovery pipeline. Fragility is accepted: a failing query
-/// returns an empty list, never throws the run down.
+/// One query outcome. FailureCode is safe for run diagnostics. StopRun applies
+/// only to the current batch of queries. Caller cancellation propagates.
 /// </summary>
+public sealed record SearchQueryResult(IReadOnlyList<SearchHit> Hits, string? FailureCode = null,
+    bool Attempted = true, bool StopRun = false);
+
 public interface ISearchAdapter
 {
-    Task<IReadOnlyList<SearchHit>> SearchAsync(string query, int maxResults, CancellationToken ct = default);
+    Task<SearchQueryResult> SearchAsync(string query, int maxResults, CancellationToken ct = default);
 }

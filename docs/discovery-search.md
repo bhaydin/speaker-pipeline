@@ -1,0 +1,58 @@
+# Discovery search and coverage
+
+## Local search settings
+
+For a local Functions host, set these process environment variables or supply the corresponding keys in the ignored `local.settings.json` file. Supply the Tavily key from your local secret store. The query shown here is a generic public example.
+
+```powershell
+$env:Search__Enabled = 'true'
+$env:Search__Provider = 'Tavily'
+$env:Search__TavilyApiKey = '<local-tavily-secret>'
+$env:Search__Queries__0 = 'software engineering conference call for proposals'
+```
+
+The default bounds are ten queries and ten hits per query. The credentialed client has a 20-second timeout. Tavily Basic uses general search, bearer authentication and explicit request parameters. Domain-only `site:` and `-site:` terms become native inclusion and exclusion filters. The default `Search:DateRestrict=m2` sends UTC today and the date two calendar months earlier. Tavily's publication window retains pages with no detectable publication date. Discovery ignores the returned publication date and reads submission cutoffs from the organizer or delegated CFP page. [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+
+Set `Search__Enabled=false` to roll back to feeds, watchlists and tracked rechecks. Restart the local host after changing settings. For an existing Google configuration, the provider name is `GoogleProgrammableSearch` and the credentials are `Search__ApiKey` and `Search__Cx`. Omitting the provider selects that existing Google default.
+
+The discovery run metric `search queries` counts actual provider HTTP attempts. Compare it with `configured search queries`, the eligible nonblank queries within the run limit. With ten eligible queries, a first-call 403 records one attempt and one `http_403` issue. The next run tries again.
+
+The function-key-protected `POST /api/discovery/search-check` runs one configured query with a one-result limit. It returns `successful_hit` or `successful_empty` for a valid response. `not_configured` means the selected provider needs its credentials, and `unsupported_provider` means the selector is unknown. Tavily reports `http_401`, `http_403`, `http_432` or `http_433` for denials that stop the current run. Throttling (`http_429`), upstream errors (such as `http_503`), `timeout` and `invalid_payload` remain distinguishable. The check returns only the outcome code.
+
+## Offline acceptance
+
+From the repository root, run the seven-day synthetic comparison after the Release build.
+
+```powershell
+dotnet run --project tools/SpeakerPipeline.SearchReplay --configuration Release --no-build
+```
+
+The tool runs each day twice through `DiscoveryAgent` with separate in-memory boards and the same frozen starting opportunities, feed candidates, organizer pages and extraction budget. Both arms run the watchlist and tracked rechecks. The second enables `SearchSource` with the Tavily adapter. All HTTP requests terminate in local memory handlers. A local stub replays recorded extractions. The executable prints aggregates to the terminal and writes no board, result file or telemetry. The synthetic result exercises the method. Measuring actual reach requires authorized captures.
+
+### Preparing a private comparison
+
+1. Before collection, freeze the inventory of familiar organizers, target editions, daily source configurations and budgets in an operator-controlled directory outside every Git checkout. Keep the mapping from real targets and URLs to opaque identifiers there.
+2. Pre-author the broad search queries independently of that inventory. Use generic public topics and CFP language. Never derive provider queries from benchmark names, URLs, contacts, notes, evidence or missed targets. Collect search responses separately only when authorized. The offline tool has no capture or outbound search mode.
+3. For seven consecutive UTC days, retain the same pre-run inventory, ordered feed emissions, watchlist, recheck pages and captured extractions for both arms. Preserve failures, empty results, duplicates, canonical page identities and returned ranks. Record Tavily status and ordered hit indexes separately. Look up results on the organizer or delegated submission page. Record the edition, open status, published deadline precision, and literal cutoff independently of search claims and extracted output. Treat unresolved identity as review. Keep raw evidence in your private directory.
+4. Prepare the external comparison JSON using opaque identifiers. Use the built-in example to see the complete shape. Keep the private capture, evidence and terminal results out of CI, shared transcripts, agent prompts and telemetry. Run the private command yourself in a local terminal.
+
+```powershell
+dotnet run --project tools/SpeakerPipeline.SearchReplay --configuration Release --no-build -- --example
+dotnet run --project tools/SpeakerPipeline.SearchReplay --configuration Release --no-build -- --private 'C:\private\speaker-eval\week.json'
+```
+
+| Field | Capture format |
+| --- | --- |
+| `maxTargets`, `maxRechecks`, `maxQueries`, `maxResults` | Use the run's configured limits in both arms. |
+| `familiarOrganizers` | Frozen organizer IDs, consistent across days. |
+| `days[].date`, `inventory` | UTC timer date and complete pre-run opportunities. Use stable surrogate slugs and URLs throughout. Each replay starts at 05:00 UTC. |
+| `pages` | One row per canonical page per day. Integer `host` and `path` render as `https://h{host}.example.test/{path}`. Reuse the pair for a shared landing page across editions. Preserve homepages with `isHomepage`, an edition year in the original path/query with `pathYear` (adds `-{year}`), and distinct edition-identifying query values with distinct path IDs. Use these same aliases in the inventory, extractions and feed facts. For Sessionize, `isSessionize=true` generates `https://sessionize.com/replay-{host}-{path}` with the same year suffix. Set `hostedCallForm` only when the capture contained the native form title and both publishing controls. |
+| `pages[].edition`, `extraction`, `httpStatus` | Independently reviewed edition slug (null for a non-edition), the captured extractor output, and page HTTP status. Preserve year/date conflicts and confidence in the captured output. |
+| `statusQuoteMatched`, `deadlineQuoteMatched` | Record whether each quote actually occurred on the normalized page. For a matched cutoff quote, specify the independently observed `quoteShape` and de-identified `quoteDate` for a date or zoned time. Apply the same date mapping to observations and truth, preserving the calendar, zone and order relative to the run. Rolling/unknown shapes use null. The local stub receives synthetic text with those structural properties. |
+| `watchlist`, `feeds` | Zero-based page indexes for watch targets. Feed entries have a page index, source enum, and optional structured facts, separate `listingPage` index or group name. Capture the order each enabled feed emitted after its own filters. |
+| `tavily` | One entry per configured capture with `httpStatus` and ordered `pages` indexes. The offline adapter uses generic placeholder query text. |
+| `truth` | Independent daily truth per edition. Supply its expected slug, stable organizer ID, verified open flag, published precision and cutoff. Use null for rolling and unknown deadlines, a calendar date at midnight for date-only storage, and an explicit offset for a published time. Every labeled page needs truth for that day. Every starting inventory slug needs an organizer mapping in the week's ledger. The scorer excludes all starting editions and their organizers from gains. |
+
+The replay tests intake after feed filtering and extraction using captured outcomes. It cannot measure a live engine's rankings or a model's extraction quality without those captures. If anonymization would erase a meaningful identity conflict, delegated-host signal or deadline distinction, mark the private comparison unverified. Use the original evidence only for local, independent adjudication.
+
+The comparison checks which recurring editions actually reached page extraction each day, including closed calls. The combined arm must retain those checks and each baseline organizer-confirmed open edition that day. The seven-day bar also requires at least two additional verified open editions from two unfamiliar organizers absent from the frozen familiar list. An edition verified by the baseline anywhere in the week earns no incremental credit. The combined arm must have zero false confirmed opens, wrong-edition merges and deadline errors. Exit codes are 0 for a pass, 1 for a missed gate, and 2 for an incomplete or invalid replay. A synthetic pass or unavailable private captures leave **private coverage unverified**.

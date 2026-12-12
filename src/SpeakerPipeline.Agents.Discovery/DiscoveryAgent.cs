@@ -44,6 +44,7 @@ public sealed partial class DiscoveryAgent
     private readonly SearchOptions _searchOptions;
     private readonly DiscoveryDiagnostics _diagnostics;
     private readonly TrackedCfpRechecks? _rechecks;
+    private readonly TimeProvider _timeProvider;
 
     public DiscoveryAgent(
         IChatClient chat,
@@ -51,7 +52,8 @@ public sealed partial class DiscoveryAgent
         IEnumerable<ISourceAdapter> sources,
         IOptions<DiscoveryOptions> options,
         IOptions<SearchOptions> searchOptions,
-        ILogger<DiscoveryAgent> logger, DiscoveryDiagnostics? diagnostics = null, TrackedCfpRechecks? rechecks = null)
+        ILogger<DiscoveryAgent> logger, DiscoveryDiagnostics? diagnostics = null, TrackedCfpRechecks? rechecks = null,
+        TimeProvider? timeProvider = null)
     {
         _chat = chat;
         _api = api;
@@ -61,6 +63,7 @@ public sealed partial class DiscoveryAgent
         _logger = logger;
         _diagnostics = diagnostics ?? new DiscoveryDiagnostics();
         _rechecks = rechecks;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<DiscoveryRunReport> RunAsync(CancellationToken ct = default)
@@ -78,7 +81,7 @@ public sealed partial class DiscoveryAgent
             candidates.AddRange(fetched);
         }
         var decidedBy = $"{_options.AgentName}-{_options.AgentVersion}";
-        var now = DateTimeOffset.UtcNow;
+        var now = _timeProvider.GetUtcNow();
         IReadOnlyList<EventRecord>? inventory = null;
         if (_rechecks is not null && _options.MaxCfpRechecksPerRun > 0 && _options.MaxTargetsPerRun > 0)
         {
@@ -86,7 +89,9 @@ public sealed partial class DiscoveryAgent
             {
                 var board = await _rechecks.ReadAsync(ct);
                 inventory = board.Select(OpportunityMapping.Project).ToArray();
-                var targets = await _rechecks.FetchAsync(board, candidates.Where(c => c.Page is not null).Select(c => c.Url), now,
+                // A search lead cannot stand in for an edition-bound recheck or take its extraction slot.
+                var baselinePages = candidates.Where(c => c.Page is not null && c.DiscoveredVia is null).Select(c => c.Url);
+                var targets = await _rechecks.FetchAsync(board, baselinePages, now,
                     Math.Min(_options.MaxCfpRechecksPerRun, _options.MaxTargetsPerRun), _diagnostics, ct);
                 coverage[nameof(TrackedCfpRechecks)] = targets.Count;
                 candidates.InsertRange(0, targets);
@@ -119,7 +124,9 @@ public sealed partial class DiscoveryAgent
 
         void Drop(string reason) => dropped[reason] = dropped.GetValueOrDefault(reason) + 1;
 
-        foreach (var candidate in candidates)
+        // Preserve the baseline order and budget for rechecks, watchlists, and organizer directories.
+        // Broad-search pages can use the remaining extraction slots.
+        foreach (var candidate in candidates.OrderBy(c => c.DiscoveredVia is not null))
         {
             var sourceName = candidate.Source.ToString();
             bySource[sourceName] = bySource.GetValueOrDefault(sourceName) + 1;
@@ -295,7 +302,8 @@ public sealed partial class DiscoveryAgent
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
             UsageComplete = usageComplete,
-            SearchQueries = CountSearchQueries(),
+            SearchQueries = _diagnostics.SearchAttempts,
+            ConfiguredSearchQueries = _searchOptions.Enabled ? _searchOptions.QueriesForRun().Count() : 0,
         };
 
         runActivity?.SetTag("candidates.fetched", candidates.Count);
@@ -337,17 +345,8 @@ public sealed partial class DiscoveryAgent
         {
             return "cfp_closed";
         }
+        if (summary == "skipped: search page unconfirmed") return "search_unconfirmed";
         return "unchanged";
-    }
-
-    private int CountSearchQueries()
-    {
-        if (!_searchOptions.Enabled)
-        {
-            return 0;
-        }
-        var nonBlank = _searchOptions.Queries.Count(q => !string.IsNullOrWhiteSpace(q));
-        return Math.Min(nonBlank, _searchOptions.MaxQueriesPerRun);
     }
 
     private async Task<EventRecord?> TryUpsertAsync(EventRecord upsert, string slug, CancellationToken ct)
@@ -444,6 +443,21 @@ public sealed partial class DiscoveryAgent
     {
         var pageKey = EditionResolver.PageKey(sourceUrl ?? page?.Url);
         var observed = ObserveCfp(extracted, page, now);
+        if (existing?.DoNotResurface == true)
+        {
+            return (null, "skipped: do-not-resurface", false);
+        }
+        var fromSearch = !string.IsNullOrWhiteSpace(discoveredVia);
+        if (fromSearch)
+        {
+            if (existing is null && extracted.CfpStatus == CfpStatus.Closed)
+                return (null, "skipped: cfp closed", false);
+            if (observed?.IsOrganizerSource != true)
+                return (null, "skipped: search page unconfirmed", false);
+
+            observed = SearchDeadlineEvidence.SupportedCutoff(observed);
+            extracted = extracted with { CfpDeadline = observed.Deadline };
+        }
         if (observed is { IsOrganizerSource: true })
             observed = observed with { SeriesSchedule = seriesSchedule ??
                 (existing?.CfpEvidence?.SourceUrl == observed.SourceUrl ? existing.CfpEvidence.SeriesSchedule : null) };
@@ -454,17 +468,6 @@ public sealed partial class DiscoveryAgent
         }
         if (existing is null)
         {
-            // A newly-discovered CFP that is already closed isn't worth tracking when it came from search —
-            // don't flood the tracker with dead opportunities from search noise.
-            if (!string.IsNullOrWhiteSpace(discoveredVia) && extracted.CfpStatus == CfpStatus.Closed)
-            {
-                return (null, "skipped: cfp closed", false);
-            }
-
-            var provenance = string.IsNullOrWhiteSpace(discoveredVia)
-                ? "Discovered"
-                : $"Discovered via search: {discoveredVia}";
-
             // Earlier API and dashboard versions use a closed string enum. Keep new publishers readable on rollback.
             var newDirectory = source is SourceSeenOn.CallingAllPapers or SourceSeenOn.CommunityDays;
             var created = new EventRecord
@@ -490,21 +493,17 @@ public sealed partial class DiscoveryAgent
                 DiscoveryDirectory = newDirectory ? source.ToString() : null,
                 LastVerifiedUtc = now,
                 DiscoveredByAgent = decidedBy,
-                StatusDetail = provenance,
+                StatusDetail = fromSearch ? "Discovered via search" : "Discovered",
             };
             return (created, "new", true);
-        }
-
-        if (existing.DoNotResurface)
-        {
-            return (null, "skipped: do-not-resurface", false);
         }
 
         // Only NEW information that differs counts as a change — a null/Unknown
         // extraction means "no fresh signal", so it never overwrites known data.
         var changes = new List<string>();
         var status = extracted.CfpStatus != CfpStatus.Unknown ? extracted.CfpStatus : existing.CfpStatus;
-        var deadline = extracted.CfpDeadline ?? existing.CfpDeadline;
+        // A fresh official search observation may supersede an advisory listing with an unknown cutoff.
+        var deadline = fromSearch ? observed!.Deadline : extracted.CfpDeadline ?? existing.CfpDeadline;
         var evidence = observed ?? existing.CfpEvidence;
         if (observed is { IsOrganizerSource: true } latest && existing.CfpEvidence is { IsOrganizerSource: true } previous)
         {
@@ -579,7 +578,7 @@ public sealed partial class DiscoveryAgent
             CfpUrl = extracted.CfpUrl ?? existing.CfpUrl,
             LastVerifiedUtc = now,
             DiscoveredByAgent = existing.DiscoveredByAgent ?? decidedBy,
-            StatusDetail = changes.Count == 0 ? existing.StatusDetail : $"Updated by discovery: {summary}",
+            StatusDetail = fromSearch || changes.Count == 0 ? existing.StatusDetail : $"Updated by discovery: {summary}",
         };
         return (updated, summary, false);
     }

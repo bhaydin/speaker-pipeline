@@ -29,18 +29,26 @@ public sealed class SearchSource(
         }
 
         var hits = new List<SearchHit>();
-        foreach (var query in _options.Queries.Take(_options.MaxQueriesPerRun))
+        int emptyQueries = 0;
+        foreach (var query in _options.QueriesForRun())
         {
-            if (string.IsNullOrWhiteSpace(query))
+            ct.ThrowIfCancellationRequested();
+            var result = await search.SearchAsync(query, _options.MaxResultsPerQuery, ct);
+            if (result.Attempted) diagnostics?.CountSearchAttempt();
+            if (result.FailureCode is { } failure)
             {
+                diagnostics?.Add("search", failure);
+                logger.LogWarning("Search query unavailable ({Code}).", failure);
+                if (result.StopRun) break;
                 continue;
             }
-            hits.AddRange(await search.SearchAsync(query, _options.MaxResultsPerQuery, ct));
+            if (result.Hits.Count == 0) emptyQueries++;
+            hits.AddRange(result.Hits);
         }
 
         var deduped = Dedupe(hits);
-        if (hits.Count == 0) diagnostics?.Add("search", "empty_source");
-        logger.LogInformation("Search: {Hits} hits -> {Unique} unique candidate URLs", hits.Count, deduped.Count);
+        logger.LogInformation("Search returned {Hits} hits and {Unique} unique candidate URLs. {EmptyQueries} queries returned no hits.",
+            hits.Count, deduped.Count, emptyQueries);
 
         var candidates = new List<DiscoveryCandidate>();
         foreach (var hit in deduped)
@@ -52,7 +60,7 @@ public sealed class SearchSource(
                     url.AbsoluteUri,
                     UrlCanonicalizer.InferSource(url.AbsoluteUri),
                     WatchlistSource.Normalize(html),
-                    DiscoveredVia: hit.Query,
+                    DiscoveredVia: "search",
                     MinConfidence: _options.MinConfidenceScore)));
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)

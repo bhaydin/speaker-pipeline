@@ -93,18 +93,22 @@ public class SearchDiscoveryTests
     }
 
     [Fact]
-    public void Reconcile_new_event_records_the_discovering_query()
+    public void Reconcile_records_only_search_provenance_even_if_given_a_raw_query()
     {
-        var extracted = new ExtractedEvent { IsEvent = true, EventName = "Fresh Conf 2027", CfpStatus = CfpStatus.Open, Confidence = 9 };
+        var page = new SourcePage("https://fictional.test/cfp", SourceSeenOn.Direct, "We welcome proposals");
+        var extracted = new ExtractedEvent
+        {
+            IsEvent = true, EventName = "Fresh Conf 2027", CfpStatus = CfpStatus.Open, Confidence = 9,
+            IsOrganizerPage = true, CfpUrl = page.Url, CfpEvidenceText = page.Content,
+        };
 
         var (upsert, _, isNew) = DiscoveryAgent.Reconcile(
-            existing: null, extracted, "fresh-conf-2027", SourceSeenOn.Sessionize, Now, Agent,
-            discoveredVia: "site:sessionize.com \"Call for Speakers\" \"Azure\"");
+            existing: null, extracted, "fresh-conf-2027", page.Source, Now, Agent,
+            discoveredVia: "developer conference call for speakers", page: page);
 
         Assert.True(isNew);
         Assert.NotNull(upsert);
-        Assert.Contains("Discovered via search", upsert!.StatusDetail);
-        Assert.Contains("Azure", upsert.StatusDetail);
+        Assert.Equal("Discovered via search", upsert!.StatusDetail);
     }
 
     [Fact]

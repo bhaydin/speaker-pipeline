@@ -2,14 +2,13 @@ namespace SpeakerPipeline.Agents.Discovery;
 
 /// <summary>
 /// Configuration bound from the "Search" section — targeted query-based
-/// discovery. Provider-neutral by intent; only Google Programmable Search ships
-/// today (<see cref="Provider"/> selects the concrete adapter).
+/// discovery through Google Programmable Search or Tavily Basic.
 /// </summary>
 public sealed class SearchOptions
 {
     public const string SectionName = "Search";
 
-    /// <summary>When false, search discovery no-ops and only the watchlist runs.</summary>
+    /// <summary>Whether to run broad search alongside the other discovery sources.</summary>
     public bool Enabled { get; set; }
 
     /// <summary>Selects the concrete adapter, e.g. "GoogleProgrammableSearch".</summary>
@@ -17,8 +16,11 @@ public sealed class SearchOptions
 
     public string Endpoint { get; set; } = "https://www.googleapis.com/customsearch/v1";
 
-    /// <summary>API key — supply from the secret store (Key Vault reference), never in code.</summary>
+    /// <summary>Google Programmable Search API key.</summary>
     public string? ApiKey { get; set; }
+
+    /// <summary>Bearer credential used only for Tavily search requests.</summary>
+    public string? TavilyApiKey { get; set; }
 
     /// <summary>Programmable Search Engine ID (Google "cx").</summary>
     public string? Cx { get; set; }
@@ -28,9 +30,9 @@ public sealed class SearchOptions
     public int MaxQueriesPerRun { get; set; } = 10;
 
     /// <summary>
-    /// Google PSE <c>dateRestrict</c> — biases results to recently-indexed pages
-    /// so open CFPs beat stale/closed ones (e.g. <c>d7</c>, <c>w2</c>, <c>m2</c>,
-    /// <c>y1</c>). Null or empty disables the restriction.
+    /// Google dateRestrict duration (e.g. <c>d7</c>, <c>w2</c>, <c>m2</c>, <c>y1</c>).
+    /// Tavily translates it to a publication-date window and retains undated pages.
+    /// Null or empty disables the restriction.
     /// </summary>
     public string? DateRestrict { get; set; } = "m2";
 
@@ -42,6 +44,10 @@ public sealed class SearchOptions
 
     /// <summary>Targeted queries, e.g. site:sessionize.com "Call for Speakers" "Azure".</summary>
     public List<string> Queries { get; set; } = [];
+
+    /// <summary>Nonblank configured queries within this run's budget.</summary>
+    public IEnumerable<string> QueriesForRun() =>
+        Queries.Where(query => !string.IsNullOrWhiteSpace(query)).Take(MaxQueriesPerRun);
 
     /// <summary><see cref="MinCandidateConfidence"/> mapped to the extractor's 0–10 scale.</summary>
     public int MinConfidenceScore => (int)Math.Ceiling(Math.Clamp(MinCandidateConfidence, 0, 1) * 10);

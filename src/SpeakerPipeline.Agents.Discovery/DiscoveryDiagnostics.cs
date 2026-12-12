@@ -8,6 +8,8 @@ public sealed class DiscoveryDiagnostics
     private readonly List<RunIssue> _issues = [];
     private readonly Dictionary<string, int> _shortlistSkips = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, int> ShortlistSkips => _shortlistSkips;
+    public int SearchAttempts { get; private set; }
+    public void CountSearchAttempt() => SearchAttempts++;
     public void BudgetSkipped(string source, int count)
     {
         if (count <= 0) return;
@@ -20,5 +22,6 @@ public sealed class DiscoveryDiagnostics
     {
         _issues.Clear();
         _shortlistSkips.Clear();
+        SearchAttempts = 0;
     }
 }

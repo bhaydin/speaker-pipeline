@@ -25,6 +25,7 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
                 ["candidates"] = f.Targets, ["extracted"] = f.Extracted, ["passed floor"] = f.PassedFloor,
                 ["new"] = f.New, ["updated"] = f.Updated, ["quarantined"] = f.Quarantined,
                 ["tokens"] = f.TotalTokens, ["search queries"] = f.SearchQueries,
+                ["configured search queries"] = f.ConfiguredSearchQueries,
                 ["input tokens"] = f.InputTokens, ["completion tokens"] = f.OutputTokens, ["usage incomplete"] = f.UsageComplete ? 0 : 1,
             };
             foreach (var source in result.SourceCoverage ?? f.CandidatesBySource) metrics["source " + source.Key] = source.Value;
