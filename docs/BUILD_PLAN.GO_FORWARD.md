@@ -1,6 +1,32 @@
 # Speaker Pipeline — Go-Forward Plan (v2)
 
-_Iteration assessment updated 2026-12-04. The July audit and phases below record the earlier delivery sequence. The architecture and constraints in [BUILD_PLAN.md](BUILD_PLAN.md) still apply._
+_Iteration assessment updated 2026-12-04. Discovery management assessment added 2026-12-08. The July audit and phases below record the earlier delivery sequence. The architecture and constraints in [BUILD_PLAN.md](BUILD_PLAN.md) still apply._
+
+## Discovery management assessment — December 8, 2026
+
+A read-only review of the production board, run records and source settings on December 8 asked what kinds of speaking opportunity the pipeline misses. The tasks are in the [discovery management backlog](discovery-management-backlog.md), identified DM-01 to DM-18. The edition-level analysis is private.
+
+- **Scoring does not keep pace.** The December 7 run had 234 candidates and scored 20, all declined records with closed calls. Of 12 in-play opportunities due within 14 days, one has a scoring decision. Never-scored records are ordered by earliest deadline, including expired ones, and a calendar change or month rollover invalidates every cached decision. [Scoring agent](../src/SpeakerPipeline.Agents.Scoring/ScoringAgent.cs) · [Scoring input](../src/SpeakerPipeline.Agents.Scoring/ScoringInput.cs)
+- **Discovery loses candidates without a record.** Seven runs logged 75 edition-review drops as a counter, with no name or URL kept. All 54 discovery runs since mid-October report `Degraded`. Directory-created records carry no source. [Discovery agent](../src/SpeakerPipeline.Agents.Discovery/DiscoveryAgent.cs)
+- **Imported records lack evidence.** Of 125 in-play records, 94 have no CFP URL and 83 have CFP status `Unknown`. Three rechecks a run cannot confirm the 42 in-play deadlines inside 60 days.
+- **Two kinds of opportunity are absent.** The board holds no manufacturing, financial-services or legal industry stage and no rolling community call. `EventType` has no value for either, and the rubric has no audience factor. [Enums](../src/SpeakerPipeline.Core/Enums.cs) · [Rubric](../src/SpeakerPipeline.Agents.Scoring/ScoringRubric.cs)
+- **Regional conferences reach the board by hand.** One tracked series was first recorded 49 days after its call closed. Restoring search under [issue 62](https://github.com/bhaydin/speaker-pipeline/issues/62) addresses part of this; a series calendar addresses the rest.
+
+### Effect on the December 7–18 iteration
+
+Item 1 continues under issue 62; DM-08 and DM-11 add to it. Item 2 gains the imported-record scope in DM-06. Item 3 is unchanged and feeds DM-16. DM-01 and DM-04 are small and should enter this iteration, because in-play deadlines pass each week they wait.
+
+### Proposed order
+
+| Order | Work | Tasks | Acceptance |
+| --- | --- | --- | --- |
+| 1 | Score what the owner can still act on. Order the queue by live deadline and owner priority, add a daily pass for new and soon-due records, stop unrelated calendar changes from clearing the cache, and report deadlines at risk. | DM-01, DM-04, DM-02, DM-03 · [issue 70](https://github.com/bhaydin/speaker-pipeline/issues/70) | Every in-play record due within 14 days has a current decision. A new record is scored within 24 hours. The health message states the count at risk. |
+| 2 | Account for every candidate and keep evidence current. Keep edition-review drops for review, give imported records organizer evidence, record the discovering source, raise an incident on a failing source, and make the review repeatable. | DM-05, DM-06, DM-07, DM-08, DM-18, DM-09, DM-11 · [issue 71](https://github.com/bhaydin/speaker-pipeline/issues/71) | No candidate is declined without a reviewable record. Every in-play record due within 14 days has organizer evidence no more than 7 days old. Yield is reported per source. |
+| 3 | Find the next edition of known series before its call closes. | DM-10 · [issue 72](https://github.com/bhaydin/speaker-pipeline/issues/72) | A tracked series' next edition is recorded within 7 days of its call opening, or the owner is told it was not found. |
+| 4 | Represent opportunities that have no call for papers. Decide the model in an ADR, revise the rubric with new goldens, add a curated private list of standing opportunities, and backfill classification. | DM-12, DM-13, DM-14, DM-15 · [issue 73](https://github.com/bhaydin/speaker-pipeline/issues/73) | A standing application and a community call can be recorded, scored and reviewed without a deadline. Industry stages match the business-audience talks in the catalog. |
+| 5 | Close the loop on outcomes and plan by month. | DM-16, DM-17 · [issue 74](https://github.com/bhaydin/speaker-pipeline/issues/74) | Yield from discovery to delivery is reported by source and kind. A month with nothing committed is visible. |
+
+The backlog also lists three operator steps that need no code, including working down the never-scored queue with the existing manual scoring trigger.
 
 ## Current state and outstanding work — December 4, 2026
 
