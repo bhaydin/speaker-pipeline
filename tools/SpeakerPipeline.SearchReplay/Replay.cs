@@ -60,6 +60,10 @@ internal sealed record Outcome(IReadOnlyList<EventRecord> Writes, int Attempts, 
 
 internal static class Replay
 {
+    internal static int CountLosses(IEnumerable<string> familiarChecked, IEnumerable<string> combinedChecked,
+        IEnumerable<string> baselineVerified, IEnumerable<string> combinedVerified) =>
+        familiarChecked.Except(combinedChecked).Union(baselineVerified.Except(combinedVerified)).Count();
+
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() },

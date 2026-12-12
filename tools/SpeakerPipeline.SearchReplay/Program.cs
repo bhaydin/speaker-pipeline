@@ -53,8 +53,7 @@ try
         bool IsFamiliar(string id) => familiarOrganizers.Contains(truth[id].Organizer);
         var familiar = baseline.CheckedEditions.Where(IsFamiliar).ToArray();
         recurring += familiar.Length;
-        losses += familiar.Except(combined.CheckedEditions)
-            .Union(reference.Verified.Where(IsFamiliar).Except(withSearch.Verified)).Count();
+        losses += Replay.CountLosses(familiar, combined.CheckedEditions, reference.Verified, withSearch.Verified);
         baselineWeek.UnionWith(reference.Verified);
         foreach (var id in withSearch.Verified) combinedWeek[id] = truth[id].Organizer;
         falseOpens += withSearch.FalseOpens;

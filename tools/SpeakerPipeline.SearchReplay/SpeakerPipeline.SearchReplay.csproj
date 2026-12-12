@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SpeakerPipeline.Agents.Discovery.Tests" />
     <ProjectReference Include="../../src/SpeakerPipeline.Agents.Discovery/SpeakerPipeline.Agents.Discovery.csproj" />
     <ProjectReference Include="../../src/SpeakerPipeline.Client/SpeakerPipeline.Client.csproj" />
     <None Include="../../samples/search-replay-day.json" Link="search-replay-day.json" CopyToOutputDirectory="PreserveNewest" />
