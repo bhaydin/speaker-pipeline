@@ -99,6 +99,7 @@ seed the production system from `samples/`.
 ## Documentation
 
 - [Architecture overview](docs/architecture-overview.md)
+- [Discovery search configuration and offline coverage comparison](docs/discovery-search.md)
 - [Authoritative Table Storage schema](docs/architecture-table-storage.md)
 - [Actionable pipeline activation](docs/actionable-pipeline-rollout.md),
   [notifications](docs/actionable-notifications.md), and [talk catalog](docs/talk-catalog.md)

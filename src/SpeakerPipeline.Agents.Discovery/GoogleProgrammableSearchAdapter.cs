@@ -6,35 +6,22 @@ using Microsoft.Extensions.Options;
 namespace SpeakerPipeline.Agents.Discovery;
 
 /// <summary>
-/// Google Programmable Search (Custom Search JSON API) adapter — the first
-/// concrete <see cref="ISearchAdapter"/>. Returns candidate URLs only; the
-/// discovery pipeline re-fetches and re-verifies each one. Swap for another
-/// provider by registering a different ISearchAdapter — nothing else changes.
+/// Google Programmable Search (Custom Search JSON API). Discovery verifies each candidate page.
 /// </summary>
 public sealed class GoogleProgrammableSearchAdapter(
     HttpClient http,
     IOptions<SearchOptions> options,
-    ILogger<GoogleProgrammableSearchAdapter> logger, DiscoveryDiagnostics? diagnostics = null) : ISearchAdapter
+    ILogger<GoogleProgrammableSearchAdapter> logger) : ISearchAdapter
 {
     private readonly SearchOptions _options = options.Value;
 
-    public async Task<IReadOnlyList<SearchHit>> SearchAsync(string query, int maxResults, CancellationToken ct = default)
+    public async Task<SearchQueryResult> SearchAsync(string query, int maxResults, CancellationToken ct = default)
     {
-        if (!string.Equals(_options.Provider, "GoogleProgrammableSearch", StringComparison.OrdinalIgnoreCase))
-        {
-            diagnostics?.Add("search", "unsupported_provider");
-            logger.LogWarning(
-                "Search skipped: provider '{Provider}' is not supported by GoogleProgrammableSearchAdapter.",
-                _options.Provider);
-            return [];
-        }
-
+        ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(_options.ApiKey) || string.IsNullOrWhiteSpace(_options.Cx))
-        {
-            diagnostics?.Add("search", "not_configured");
-            logger.LogWarning("Search skipped: Google ApiKey/Cx not configured.");
-            return [];
-        }
+            return new([], "not_configured", Attempted: false, StopRun: true);
+        if (!Uri.TryCreate(_options.Endpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))
+            return new([], "invalid_endpoint", Attempted: false, StopRun: true);
 
         // The Custom Search API caps a single request at 10 results.
         var num = Math.Clamp(maxResults, 1, 10);
@@ -56,22 +43,28 @@ public sealed class GoogleProgrammableSearchAdapter(
             using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!resp.IsSuccessStatusCode)
             {
-                diagnostics?.Add("search", $"http_{(int)resp.StatusCode}");
                 var reason = await ReadProviderReasonAsync(resp.Content, timeout.Token);
+                ct.ThrowIfCancellationRequested();
+                var status = (int)resp.StatusCode;
                 logger.LogWarning("Search query degraded. Google returned HTTP {Status}. Provider reason: {ProviderReason}.",
-                    (int)resp.StatusCode, reason ?? "unavailable");
-                return [];
+                    status, reason ?? "unavailable");
+                return new([], $"http_{status}", StopRun: status is 401 or 403 || IsPermanentDenial(reason));
             }
 
             await resp.Content.LoadIntoBufferAsync(http.MaxResponseContentBufferSize, timeout.Token);
             var json = await resp.Content.ReadAsStringAsync(timeout.Token);
-            return ReadHits(json, query);
+            return new(ReadHits(json, query, num));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            diagnostics?.Add("search", ex is JsonException ? "invalid_payload" : "request_failed");
-            logger.LogWarning("Search query failed ({Type}).", ex.GetType().Name);
-            return [];
+            ct.ThrowIfCancellationRequested();
+            var code = ex switch
+            {
+                JsonException => "invalid_payload",
+                OperationCanceledException => "timeout",
+                _ => "request_failed",
+            };
+            return new([], code);
         }
     }
 
@@ -94,12 +87,16 @@ public sealed class GoogleProgrammableSearchAdapter(
                 ?? (error.Status is "PERMISSION_DENIED" or "RESOURCE_EXHAUSTED" or "UNAUTHENTICATED" or "INVALID_ARGUMENT"
                     ? error.Status : null);
         }
-        catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException)
+        catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException or OperationCanceledException)
         {
-            // Oversized, malformed and unreadable bodies still have a usable HTTP status.
+            // The status is authoritative even if reading an optional provider reason times out.
             return null;
         }
     }
+
+    // A 400 or 429 can carry a permanent credential or quota failure too.
+    private static bool IsPermanentDenial(string? reason) => reason is not null && reason is not
+        ("RATE_LIMIT_EXCEEDED" or "rateLimitExceeded" or "userRateLimitExceeded" or "INVALID_ARGUMENT");
 
     private static bool IsKnownReason(string? reason) => reason is
         "API_KEY_INVALID" or "API_KEY_NOT_FOUND" or "API_KEY_EXPIRED" or "API_KEY_SERVICE_BLOCKED" or
@@ -114,8 +111,7 @@ public sealed class GoogleProgrammableSearchAdapter(
     private sealed record ErrorReason(string? Reason, string? Domain, [property: JsonPropertyName("@type")] string? Type);
 
     /// <summary>
-    /// Normalizes a Custom Search JSON payload into hits. Tolerant of a missing
-    /// or empty <c>items</c> array (a valid "no results" response).
+    /// Normalizes a Custom Search JSON payload into hits.
     /// </summary>
     internal static IReadOnlyList<SearchHit> ParseResponse(string json, string query)
     {
@@ -129,20 +125,26 @@ public sealed class GoogleProgrammableSearchAdapter(
         }
     }
 
-    private static IReadOnlyList<SearchHit> ReadHits(string json, string query)
+    private static IReadOnlyList<SearchHit> ReadHits(string json, string query, int limit = 10)
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("error", out _))
             throw new JsonException("Expected a Google search result.");
-        if (!root.TryGetProperty("items", out var items)) return [];
+        if (!root.TryGetProperty("items", out var items))
+        {
+            if (root.TryGetProperty("searchInformation", out var info) && info.ValueKind == JsonValueKind.Object
+                && info.TryGetProperty("totalResults", out var total) && total.ToString() == "0") return [];
+            throw new JsonException("Missing Google search results.");
+        }
         if (items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid Google search items.");
         var hits = new List<SearchHit>();
-        foreach (var item in items.EnumerateArray())
+        foreach (var item in items.EnumerateArray().Take(limit))
         {
             var hit = item.Deserialize<GoogleItem>();
-            if (string.IsNullOrWhiteSpace(hit?.Link)) throw new JsonException("Missing Google search result link.");
-            hits.Add(new SearchHit(hit.Link, hit.Title, hit.Snippet, query));
+            if (hit?.Link is not { } link || !Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+                throw new JsonException("Invalid Google search result link.");
+            hits.Add(new SearchHit(link, hit.Title, hit.Snippet, query));
         }
         return hits;
     }

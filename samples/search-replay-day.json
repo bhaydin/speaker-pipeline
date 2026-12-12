@@ -1,0 +1,204 @@
+{
+  "maxTargets": 25,
+  "maxRechecks": 3,
+  "familiarOrganizers": [
+    "org-0",
+    "org-1"
+  ],
+  "days": [
+    {
+      "date": "2030-01-01",
+      "inventory": [
+        {
+          "event": {
+            "slug": "fictional-summit-1-2030",
+            "name": "Fictional Summit 1 2030",
+            "eventType": "Conference",
+            "category": "Monitor",
+            "priority": "NA",
+            "eventDateStart": "2030-06-12T00:00:00+00:00",
+            "cfpUrl": "https://h1.example.test/1"
+          },
+          "userStatus": null
+        }
+      ],
+      "pages": [
+        {
+          "host": 0,
+          "path": 1,
+          "edition": "fictional-summit-0-2030",
+          "extraction": {
+            "isEvent": true,
+            "eventName": "Fictional Summit 0 2030",
+            "eventStartDate": "2030-06-12T00:00:00+00:00",
+            "cfpStatus": "Open",
+            "deadlinePrecision": "DateOnly",
+            "isOrganizerPage": true,
+            "cfpUrl": "https://h0.example.test/1",
+            "confidence": 9,
+            "cfpDeadline": "2030-02-15T00:00:00+00:00"
+          },
+          "statusQuoteMatched": true,
+          "deadlineQuoteMatched": true,
+          "httpStatus": 200,
+          "quoteShape": "DateOnly",
+          "quoteDate": "2030-02-15T00:00:00+00:00"
+        },
+        {
+          "host": 1,
+          "path": 1,
+          "edition": "fictional-summit-1-2030",
+          "extraction": {
+            "isEvent": true,
+            "eventName": "Fictional Summit 1 2030",
+            "eventStartDate": "2030-06-12T00:00:00+00:00",
+            "cfpStatus": "Open",
+            "deadlinePrecision": "Rolling",
+            "isOrganizerPage": true,
+            "cfpUrl": "https://h1.example.test/1",
+            "confidence": 9
+          },
+          "statusQuoteMatched": true,
+          "deadlineQuoteMatched": true,
+          "httpStatus": 200,
+          "quoteShape": "Rolling"
+        },
+        {
+          "host": 2,
+          "path": 1,
+          "edition": "fictional-summit-2-2030",
+          "extraction": {
+            "isEvent": true,
+            "eventName": "Fictional Summit 2 2030",
+            "eventStartDate": "2030-06-12T00:00:00+00:00",
+            "cfpStatus": "Open",
+            "deadlinePrecision": "ZonedTime",
+            "isOrganizerPage": true,
+            "cfpUrl": "https://h2.example.test/1",
+            "confidence": 9,
+            "cfpDeadline": "2030-02-15T14:30:00-06:00"
+          },
+          "statusQuoteMatched": true,
+          "deadlineQuoteMatched": true,
+          "httpStatus": 200,
+          "quoteShape": "ZonedTime",
+          "quoteDate": "2030-02-15T14:30:00-06:00"
+        },
+        {
+          "host": 3,
+          "path": 1,
+          "edition": "fictional-summit-3-2030",
+          "extraction": {
+            "isEvent": true,
+            "eventName": "Fictional Summit 3 2030",
+            "eventStartDate": "2030-06-12T00:00:00+00:00",
+            "cfpStatus": "Open",
+            "deadlinePrecision": "Unknown",
+            "isOrganizerPage": true,
+            "cfpUrl": "https://h3.example.test/1",
+            "confidence": 9,
+            "cfpDeadline": null
+          },
+          "statusQuoteMatched": true,
+          "deadlineQuoteMatched": false,
+          "httpStatus": 200,
+          "quoteShape": "Unknown",
+          "quoteDate": null
+        },
+        {
+          "host": 4,
+          "path": 1,
+          "edition": "fictional-summit-4-2030",
+          "extraction": {
+            "isEvent": true,
+            "eventName": "Fictional Summit 4 2030",
+            "eventStartDate": "2030-06-12T00:00:00+00:00",
+            "cfpStatus": "Closed",
+            "deadlinePrecision": "Unknown",
+            "isOrganizerPage": true,
+            "cfpUrl": "https://h4.example.test/1",
+            "confidence": 9,
+            "cfpDeadline": null
+          },
+          "statusQuoteMatched": true,
+          "deadlineQuoteMatched": false,
+          "httpStatus": 200,
+          "quoteShape": "Unknown",
+          "quoteDate": null
+        }
+      ],
+      "watchlist": [
+        0
+      ],
+      "feeds": [
+        {
+          "page": 0,
+          "source": "ConfsTech",
+          "structured": {
+            "isEvent": true,
+            "eventName": "Fictional Summit 0 2030",
+            "eventStartDate": "2030-06-12T00:00:00+00:00",
+            "cfpStatus": "Open",
+            "deadlinePrecision": "DateOnly",
+            "isOrganizerPage": true,
+            "cfpUrl": "https://h0.example.test/1",
+            "confidence": 9,
+            "cfpDeadline": "2030-02-15T00:00:00+00:00"
+          },
+          "groupName": null
+        }
+      ],
+      "tavily": [
+        {
+          "httpStatus": 200,
+          "pages": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      ],
+      "truth": [
+        {
+          "edition": "fictional-summit-0-2030",
+          "organizer": "org-0",
+          "open": true,
+          "precision": "DateOnly",
+          "deadline": "2030-02-15T00:00:00+00:00"
+        },
+        {
+          "edition": "fictional-summit-1-2030",
+          "organizer": "org-1",
+          "open": true,
+          "precision": "Rolling",
+          "deadline": null
+        },
+        {
+          "edition": "fictional-summit-2-2030",
+          "organizer": "org-2",
+          "open": true,
+          "precision": "ZonedTime",
+          "deadline": "2030-02-15T14:30:00-06:00"
+        },
+        {
+          "edition": "fictional-summit-3-2030",
+          "organizer": "org-3",
+          "open": true,
+          "precision": "Unknown",
+          "deadline": null
+        },
+        {
+          "edition": "fictional-summit-4-2030",
+          "organizer": "org-4",
+          "open": false,
+          "precision": "Unknown",
+          "deadline": null
+        }
+      ]
+    }
+  ],
+  "maxQueries": 10,
+  "maxResults": 10
+}

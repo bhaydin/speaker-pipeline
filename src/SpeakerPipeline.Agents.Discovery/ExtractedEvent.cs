@@ -88,6 +88,8 @@ public sealed record DiscoveryFunnel
     public long TotalTokens => InputTokens + OutputTokens;
     public bool UsageComplete { get; init; } = true;
 
-    /// <summary>Google PSE queries billed this run (0 when search is disabled).</summary>
+    /// <summary>Search provider HTTP attempts this run, including failures.</summary>
     public int SearchQueries { get; init; }
+    /// <summary>Configured, nonblank queries eligible within the run budget.</summary>
+    public int ConfiguredSearchQueries { get; init; }
 }

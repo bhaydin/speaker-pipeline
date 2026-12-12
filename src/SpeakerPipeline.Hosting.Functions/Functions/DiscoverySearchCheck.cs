@@ -7,7 +7,7 @@ using SpeakerPipeline.Agents.Discovery;
 namespace SpeakerPipeline.Hosting.Functions.Functions;
 
 /// <summary>Checks one configured discovery query from the deployed network and identity.</summary>
-public sealed class DiscoverySearchCheck(ISearchAdapter search, IOptions<SearchOptions> options, DiscoveryDiagnostics diagnostics)
+public sealed class DiscoverySearchCheck(ISearchAdapter search, IOptions<SearchOptions> options)
 {
     [Function(nameof(DiscoverySearchCheck))]
     public async Task<HttpResponseData> Run(
@@ -23,12 +23,10 @@ public sealed class DiscoverySearchCheck(ISearchAdapter search, IOptions<SearchO
     {
         var config = options.Value;
         if (!config.Enabled || config.MaxQueriesPerRun < 1) return "disabled";
-        var query = config.Queries.FirstOrDefault(q => !string.IsNullOrWhiteSpace(q));
+        var query = config.QueriesForRun().FirstOrDefault();
         if (query is null) return "no_configured_query";
 
-        var hits = await search.SearchAsync(query, 1, ct);
-        // The adapter logs its allowlisted provider reason for this invocation. No result URLs leave the host.
-        return diagnostics.Snapshot().FirstOrDefault(i => i.Source == "search")?.Code
-            ?? (hits.Count == 0 ? "successful_empty" : "successful_hit");
+        var result = await search.SearchAsync(query, 1, ct);
+        return result.FailureCode ?? (result.Hits.Count == 0 ? "successful_empty" : "successful_hit");
     }
 }

@@ -6,7 +6,7 @@ using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Agents.Discovery.Tests;
 
-public class DiscoveryAgentTests
+public partial class DiscoveryAgentTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch;
     private const string Agent = "discovery-agent-v1";
@@ -455,7 +455,7 @@ public class DiscoveryAgentTests
             => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("Call now open") });
     }
 
-    private sealed class ExtractionChatClient(string? output = null) : IChatClient
+    private sealed class ExtractionChatClient(string? output = null, Func<string, string>? respond = null) : IChatClient
     {
         public int Calls { get; private set; }
         public ChatClientMetadata Metadata { get; } = new("fake", new Uri("https://fake.invalid"), "fake-model");
@@ -466,6 +466,8 @@ public class DiscoveryAgentTests
             CancellationToken cancellationToken = default)
         {
             Calls++;
+            if (respond is not null)
+                return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, respond(messages.Last().Text!))));
             return output is not null ? Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, output)))
                 : throw new InvalidOperationException("Extraction should not run for invalid candidates.");
         }

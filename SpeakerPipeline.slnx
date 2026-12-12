@@ -16,6 +16,7 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/SpeakerPipeline.Migrate/SpeakerPipeline.Migrate.csproj" />
+    <Project Path="tools/SpeakerPipeline.SearchReplay/SpeakerPipeline.SearchReplay.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/SpeakerPipeline.Agents.Discovery.Evals/SpeakerPipeline.Agents.Discovery.Evals.csproj" />
