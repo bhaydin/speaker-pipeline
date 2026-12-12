@@ -38,7 +38,7 @@ internal static partial class SearchDeadlineEvidence
                 }
                 if (local.HasValue && TryReadTime(clock.Groups["clock"].Value, out var time) &&
                     local.Value.TimeOfDay == time.ToTimeSpan() &&
-                    (days.Count == 0 || DateOnly.FromDateTime(local.Value.Date) == publishedDate))
+                    publishedDate.HasValue && DateOnly.FromDateTime(local.Value.Date) == publishedDate.Value)
                     return evidence;
 
                 // An unsupported instant may still have a published calendar day.
