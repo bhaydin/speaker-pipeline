@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <!-- Direct ref pins the patched Microsoft.OpenApi over the vulnerable 2.0.0
          that AspNetCore.OpenApi pulls transitively. See Directory.Packages.props. -->
     <PackageReference Include="Microsoft.OpenApi" />
