@@ -5,6 +5,34 @@ namespace SpeakerPipeline.Agents.Discovery.Evals;
 public sealed class SearchEvidenceGoldens
 {
     [Theory]
+    [InlineData("March 8, 2033", "2033-03-09T17:00:00Z", "2033-03-08T00:00:00Z")]
+    [InlineData("March 8", "2033-03-08T17:00:00-06:00", "2033-03-08T00:00:00Z")]
+    [InlineData("2032-12-31", "2033-01-01T00:00:00Z", "2032-12-31T00:00:00Z")]
+    [InlineData("March 8 and March 9, 2033", "2033-03-09T00:00:00Z", null)]
+    [InlineData("February 30, 2033", "2033-03-02T00:00:00Z", null)]
+    [InlineData("03/08/2033", "2033-03-08T00:00:00Z", null)]
+    [InlineData("Cutoff to be confirmed.", "2033-03-08T00:00:00Z", null)]
+    public void A_date_only_cutoff_requires_a_supported_quoted_day(string quote, string modelCutoff, string? expectedDeadline)
+    {
+        const string url = "https://elm.example.test/2033/call";
+        var page = new SourcePage(url, SourceSeenOn.Direct, $"Proposals welcome until {quote}", DiscoveredVia: "search");
+        var facts = new ExtractedEvent
+        {
+            EventName = "Elm Forum 2033", CfpStatus = CfpStatus.Open, IsOrganizerPage = true, CfpUrl = url,
+            CfpEvidenceText = "Proposals welcome", DeadlinePrecision = CfpDeadlinePrecision.DateOnly,
+            DeadlineText = quote, CfpDeadline = DateTimeOffset.Parse(modelCutoff),
+        };
+        var row = DiscoveryAgent.Reconcile(null, facts, "elm-forum-2033", page.Source,
+            new DateTimeOffset(2032, 1, 1, 0, 0, 0, TimeSpan.Zero), "discovery",
+            discoveredVia: page.DiscoveredVia, page: page).Upsert!;
+
+        Assert.Equal(expectedDeadline is null ? CfpDeadlinePrecision.Unknown : CfpDeadlinePrecision.DateOnly,
+            row.CfpEvidence!.DeadlinePrecision);
+        Assert.Equal(expectedDeadline is null ? null : DateTimeOffset.Parse(expectedDeadline), row.CfpDeadline);
+        Assert.Equal(row.CfpDeadline, row.CfpEvidence.Deadline);
+    }
+
+    [Theory]
     [InlineData("March 8", "2033-03-08T17:00:00Z", CfpDeadlinePrecision.DateOnly)]
     [InlineData("March 8 at 17:00", "2033-03-08T17:00:00Z", CfpDeadlinePrecision.DateOnly)]
     [InlineData("March 8 at 15:00 UTC", "2033-03-08T17:00:00Z", CfpDeadlinePrecision.DateOnly)]

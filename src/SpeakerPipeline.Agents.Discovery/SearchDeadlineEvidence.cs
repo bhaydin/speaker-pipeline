@@ -13,7 +13,16 @@ internal static partial class SearchDeadlineEvidence
         if (evidence.Deadline is { } instant && evidence.DeadlineText is { } quote)
         {
             if (evidence.DeadlinePrecision == CfpDeadlinePrecision.DateOnly)
-                return evidence with { Deadline = new DateTimeOffset(instant.Date, TimeSpan.Zero) };
+            {
+                var days = PublishedDay().Matches(quote);
+                if (days.Count == 1)
+                {
+                    var text = days[0].Value;
+                    if (!ExplicitYear().IsMatch(text)) text += $" {instant.Year:D4}";
+                    if (DateOnly.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var day))
+                        return evidence with { Deadline = new(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero) };
+                }
+            }
             if (evidence.DeadlinePrecision == CfpDeadlinePrecision.ZonedTime)
             {
                 var clock = PublishedClock().Match(quote);
