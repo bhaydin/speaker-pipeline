@@ -20,7 +20,7 @@ public sealed class DiscoveryHttpTrigger(PipelineRuns runs, ILogger<DiscoveryHtt
         CancellationToken ct)
     {
         logger.LogInformation("Discovery run starting (manual).");
-        var report = await runs.DiscoveryAsync(ct);
+        var report = await runs.DiscoveryAsync(scheduled: false, ct);
 
         var response = request.CreateResponse(HttpStatusCode.OK);
         await response.WriteAsJsonAsync(CreateResponseBody(report), ct);

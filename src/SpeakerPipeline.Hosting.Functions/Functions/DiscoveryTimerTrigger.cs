@@ -20,7 +20,7 @@ public sealed class DiscoveryTimerTrigger(
     public async Task Run([TimerTrigger("0 0 5 * * *")] TimerInfo timer, CancellationToken ct)
     {
         logger.LogInformation("Discovery run starting (scheduled). Next: {Next}", timer.ScheduleStatus?.Next);
-        var report = await runs.DiscoveryAsync(ct);
+        var report = await runs.DiscoveryAsync(scheduled: true, ct);
         logger.LogInformation("Discovery run complete. Changed: {Changed}, quarantined: {Quarantined}",
             report.Changed.Count, report.Quarantined.Count);
 

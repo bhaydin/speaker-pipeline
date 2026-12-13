@@ -10,16 +10,24 @@ namespace SpeakerPipeline.Hosting.Functions.Tests;
 
 public sealed class DiscoverySearchCheckTests
 {
+    private const string Key = "synthetic-tavily-key";
+    private const string Unresolved = " @microsoft.keyvault(SecretUri=https://fixture.example.test/secrets/example)";
+
     [Theory]
-    [InlineData("Tavily", true, true, 1, "successful_hit", 1)]
-    [InlineData(null, true, true, 1, "successful_empty", 1)] // Existing Google configuration
-    [InlineData("GoogleProgrammableSearch", false, true, 1, "disabled", 0)]
-    [InlineData("Tavily", false, true, 1, "disabled", 0)]
-    [InlineData("Tavily", true, true, 0, "disabled", 0)]
-    [InlineData("Tavily", true, false, 1, "not_configured", 0)] // Google credentials are still present
-    [InlineData("unknown", true, true, 1, "unsupported_provider", 0)]
+    [InlineData("Tavily", true, Key, 1, false, "successful_hit", 1)]
+    [InlineData("Tavily", true, Key, 1, true, "successful_hit", 1)]
+    [InlineData("Tavily", false, Key, 1, true, "disabled", 0)]
+    [InlineData(null, true, Key, 1, false, "successful_empty", 1)] // Existing Google configuration
+    [InlineData("GoogleProgrammableSearch", false, Key, 1, false, "disabled", 0)]
+    [InlineData("Tavily", false, Key, 1, false, "disabled", 0)]
+    [InlineData("Tavily", true, Key, 0, false, "disabled", 0)]
+    [InlineData("Tavily", true, null, 1, false, "not_configured", 0)] // Google credentials are still present
+    [InlineData("Tavily", true, null, 1, true, "not_configured", 0)]
+    [InlineData("Tavily", true, Unresolved, 1, false, "not_configured", 0)]
+    [InlineData("Tavily", true, Unresolved, 1, true, "not_configured", 0)]
+    [InlineData("unknown", true, Key, 1, false, "unsupported_provider", 0)]
     public async Task Check_and_discovery_source_use_the_same_configured_provider(
-        string? provider, bool enabled, bool hasTavilyKey, int budget, string expected, int expectedCalls)
+        string? provider, bool enabled, string? tavilyKey, int budget, bool checkOnly, string expected, int expectedCalls)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -32,7 +40,8 @@ public sealed class DiscoverySearchCheckTests
             ["Search:Queries:2"] = "additional public conference proposals",
         };
         if (provider is not null) settings["Search:Provider"] = provider;
-        if (hasTavilyKey) settings["Search:TavilyApiKey"] = "synthetic-tavily-key";
+        if (checkOnly) settings["Search:CheckOnly"] = "true";
+        if (tavilyKey is not null) settings["Search:TavilyApiKey"] = tavilyKey;
         var services = new ServiceCollection();
         services.AddDiscoveryAgent(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
         var google = new Reply("""{"searchInformation":{"totalResults":"0"}}""");
@@ -51,6 +60,16 @@ public sealed class DiscoverySearchCheckTests
 
         var candidates = await scope.ServiceProvider.GetRequiredService<SearchSource>().FetchAsync();
         var diagnostics = scope.ServiceProvider.GetRequiredService<DiscoveryDiagnostics>();
+        if (checkOnly)
+        {
+            Assert.Empty(candidates);
+            Assert.Empty(diagnostics.Snapshot());
+            Assert.Equal(0, diagnostics.SearchAttempts);
+            Assert.Equal(0, google.Calls);
+            Assert.Equal(expectedCalls, tavily.Calls);
+            Assert.Equal(0, pages.Calls);
+            return;
+        }
         Assert.Equal(expectedCalls, diagnostics.SearchAttempts);
         Assert.Equal(provider is null ? expectedCalls * 2 : 0, google.Calls);
         Assert.Equal(provider == "Tavily" ? expectedCalls * 2 : 0, tavily.Calls);

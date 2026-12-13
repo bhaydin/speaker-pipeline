@@ -79,6 +79,10 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/configure-planning-identity.tests.ps1
 
+      - name: Verify Functions package and rollback settings
+        shell: pwsh
+        run: ./scripts/tests/release-settings.tests.ps1
+
       - name: Build
         run: dotnet build SpeakerPipeline.slnx --configuration Release --no-restore
 
@@ -117,7 +121,7 @@ jobs:
           (cd publish/functions && zip -qr ../../release/functions.zip .)
           (cd src/SpeakerPipeline.ChatGPT && zip -q ../../release/planning-site.zip worker.js build.mjs package.json tests/*.test.mjs)
           cp infra/functions.settings.json release/functions.settings.json
-          jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sha: $sha, ciRunId: $run}' > release/release.json
+          jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{sha: $sha, ciRunId: $run, searchCheckOnly: true}' > release/release.json
           (cd release && sha256sum api.zip functions.zip planning-site.zip functions.settings.json release.json > SHA256SUMS)
 
       - name: Retain immutable deployment and rollback packages

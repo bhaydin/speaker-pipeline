@@ -15,9 +15,32 @@ The default bounds are ten queries and ten hits per query. The credentialed clie
 
 Set `Search__Enabled=false` to roll back to feeds, watchlists and tracked rechecks. Restart the local host after changing settings. For an existing Google configuration, the provider name is `GoogleProgrammableSearch` and the credentials are `Search__ApiKey` and `Search__Cx`. Omitting the provider selects that existing Google default.
 
-The discovery run metric `search queries` counts actual provider HTTP attempts. Compare it with `configured search queries`, the eligible nonblank queries within the run limit. With ten eligible queries, a first-call 403 records one attempt and one `http_403` issue. The next run tries again.
+## Verify a provider safely
+
+The operator controls these Functions settings across releases. Use a managed identity and a Key Vault reference for `Search__TavilyApiKey`. Keep the key out of packages, workflow inputs, logs and source control. Check that the reference resolves and that every configured query is independently authored and generic before enabling search.
+
+| `Search__Enabled` | `Search__CheckOnly` | Protected check | Normal discovery |
+| --- | --- | --- | --- |
+| `false` | Either | Returns `disabled` | Existing sources only |
+| `true` | `true` | One bounded provider call | Existing sources only |
+| `true` | `false` or absent | One bounded provider call | Existing sources plus search |
+
+1. Keep search off through deployment. Set `Search__Provider=Tavily` and `Search__CheckOnly=true` before switching `Search__Enabled` on.
+2. Call the protected check once. It fetches no result pages and writes no board records. Inspect the returned code even on HTTP 200.
+3. Clear check-only mode only after `successful_hit` or `successful_empty`. Otherwise turn search off, verify `disabled` and investigate. Observe the next scheduled discovery run without triggering an extra run.
 
 The function-key-protected `POST /api/discovery/search-check` runs one configured query with a one-result limit. It returns `successful_hit` or `successful_empty` for a valid response. `not_configured` means the selected provider needs its credentials, and `unsupported_provider` means the selector is unknown. Tavily reports `http_401`, `http_403`, `http_432` or `http_433` for denials that stop the current run. Throttling (`http_429`), upstream errors (such as `http_503`), `timeout` and `invalid_payload` remain distinguishable. The check returns only the outcome code.
+
+## Monitor the first scheduled run
+
+Tavily queries and live page fetches share five minutes per discovery run. Expiry cancels outstanding search work and reports `search/budget_exhausted`. Pages already fetched still require normal organizer verification. Other sources and rechecks continue. Caller cancellation still stops the run. The time limit leaves the global extraction budget, baseline priority and existing Google behavior unchanged.
+
+Read the discovery run metrics through the API. A value of 1 for `scheduled discovery` identifies the timer. Compare `configured search queries` (eligible nonblank queries) with `search queries` (actual provider HTTP attempts). A 403 on the first of ten queries records one attempt. The next invocation starts fresh.
+
+- `search empty queries` and `search hit queries` count valid provider responses before deduplication. A valid empty response is a successful search.
+- `search budget exhausted` records time limit expiry. Distinguish provider errors under `search` from result-page failures under `search-pages`. The count under `source SearchSource` covers fetched pages.
+- Keep search enabled with a warning after partial success if baseline discovery remains healthy. Disable it for permanent denials, exhausted quota, invalid configuration, total provider failure or harm to discovery coverage, privacy or evidence quality. A permanent denial takes precedence over earlier successful queries.
+- If the first run is still unverified one hour after its scheduled start, report it as inconclusive. Once the host is safely idle, set `Search__Enabled=false` and confirm the check returns `disabled`. A settings change can restart the host. Disabling search cannot reverse completed writes.
 
 ## Offline acceptance
 

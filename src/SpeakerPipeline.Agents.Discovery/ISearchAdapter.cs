@@ -14,6 +14,10 @@ public sealed record SearchHit(string Url, string? Title, string? Snippet, strin
 public sealed record SearchQueryResult(IReadOnlyList<SearchHit> Hits, string? FailureCode = null,
     bool Attempted = true, bool StopRun = false);
 
+/// <summary>Preserves the HTTP attempt when cancellation prevents returning a query result.</summary>
+internal sealed class SearchRequestCanceledException(Exception inner, CancellationToken token)
+    : OperationCanceledException("Search HTTP request canceled.", inner, token);
+
 public interface ISearchAdapter
 {
     Task<SearchQueryResult> SearchAsync(string query, int maxResults, CancellationToken ct = default);

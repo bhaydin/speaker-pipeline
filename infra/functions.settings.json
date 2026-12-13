@@ -1,5 +1,5 @@
 {
-  "_comment": "Non-sensitive application settings, applied additively by the production release workflow. Identity, endpoints and Key Vault references are established separately. Maintenance, timers and notification enablement are operator-owned and never overwritten by a release.",
+  "_comment": "Non-sensitive application settings, applied additively by the production release workflow. The operator owns identities, Key Vault references, search provider and switches, maintenance, timers and notification enablement.",
 
   "ScoringAgent__Provider": "foundry",
   "ScoringAgent__ModelName": "gpt-5-mini",
@@ -17,8 +17,6 @@
   "CallingAllPapers__Enabled": "true",
   "SessionizeGroups__Enabled": "true",
 
-  "Search__Enabled": "false",
-  "Search__Provider": "GoogleProgrammableSearch",
   "Search__Endpoint": "https://www.googleapis.com/customsearch/v1",
   "Search__MaxResultsPerQuery": "10",
   "Search__MaxQueriesPerRun": "10",

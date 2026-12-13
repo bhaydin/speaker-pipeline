@@ -17,23 +17,58 @@ public sealed class SearchSource(
     HttpClient http,
     ISearchAdapter search,
     IOptions<SearchOptions> options,
-    ILogger<SearchSource> logger, DiscoveryDiagnostics? diagnostics = null) : ISourceAdapter
+    ILogger<SearchSource> logger, DiscoveryDiagnostics? diagnostics = null,
+    TimeProvider? timeProvider = null) : ISourceAdapter
 {
+    private static readonly TimeSpan TavilyBudget = TimeSpan.FromMinutes(5);
     private readonly SearchOptions _options = options.Value;
 
     public async Task<IReadOnlyList<DiscoveryCandidate>> FetchAsync(CancellationToken ct = default)
     {
-        if (!_options.Enabled || _options.Queries.Count == 0)
+        if (!_options.RunDuringDiscovery || _options.Queries.Count == 0)
         {
             return [];
         }
 
+        // One deadline for all requests in this invocation. Never cancel the rest of discovery.
+        using var budget = string.Equals(_options.Provider?.Trim(), "Tavily", StringComparison.OrdinalIgnoreCase)
+            ? new CancellationTokenSource(TavilyBudget, timeProvider ?? TimeProvider.System)
+            : null;
+        using var linked = budget is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
+        var candidates = new List<DiscoveryCandidate>();
+        try
+        {
+            var token = linked?.Token ?? ct;
+            var hits = await QueryAsync(token);
+            await FetchPagesAsync(hits, candidates, token);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (budget?.IsCancellationRequested == true && !ct.IsCancellationRequested)
+        {
+            diagnostics?.Add("search", "budget_exhausted");
+            logger.LogWarning("Search time limit reached. Retained {Count} pages for verification.", candidates.Count);
+        }
+        ct.ThrowIfCancellationRequested();
+        return candidates;
+    }
+
+    private async Task<IReadOnlyList<SearchHit>> QueryAsync(CancellationToken ct)
+    {
         var hits = new List<SearchHit>();
         int emptyQueries = 0;
         foreach (var query in _options.QueriesForRun())
         {
             ct.ThrowIfCancellationRequested();
-            var result = await search.SearchAsync(query, _options.MaxResultsPerQuery, ct);
+            SearchQueryResult result;
+            try
+            {
+                result = await search.SearchAsync(query, _options.MaxResultsPerQuery, ct);
+            }
+            catch (SearchRequestCanceledException)
+            {
+                diagnostics?.CountSearchAttempt();
+                throw;
+            }
             if (result.Attempted) diagnostics?.CountSearchAttempt();
             if (result.FailureCode is { } failure)
             {
@@ -42,6 +77,7 @@ public sealed class SearchSource(
                 if (result.StopRun) break;
                 continue;
             }
+            diagnostics?.CountSearchSuccess(result.Hits.Count);
             if (result.Hits.Count == 0) emptyQueries++;
             hits.AddRange(result.Hits);
         }
@@ -50,12 +86,18 @@ public sealed class SearchSource(
         logger.LogInformation("Search returned {Hits} hits and {Unique} unique candidate URLs. {EmptyQueries} queries returned no hits.",
             hits.Count, deduped.Count, emptyQueries);
 
-        var candidates = new List<DiscoveryCandidate>();
-        foreach (var hit in deduped)
+        return deduped;
+    }
+
+    private async Task FetchPagesAsync(IReadOnlyList<SearchHit> hits, List<DiscoveryCandidate> candidates, CancellationToken ct)
+    {
+        foreach (var hit in hits)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 var (url, html) = await PublicEventPage.FetchAsync(http, new Uri(hit.Url), ct);
+                ct.ThrowIfCancellationRequested();
                 candidates.Add(DiscoveryCandidate.ForPage(new SourcePage(
                     url.AbsoluteUri,
                     UrlCanonicalizer.InferSource(url.AbsoluteUri),
@@ -63,15 +105,14 @@ public sealed class SearchSource(
                     DiscoveredVia: "search",
                     MinConfidence: _options.MinConfidenceScore)));
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex)
             {
+                ct.ThrowIfCancellationRequested();
                 var code = ex is HttpRequestException { StatusCode: { } status } ? $"http_{(int)status}" : "fetch_failed";
                 diagnostics?.Add("search-pages", code);
                 logger.LogWarning("Search candidate page unavailable ({Code}).", code);
             }
         }
-
-        return candidates;
     }
 
     /// <summary>
