@@ -133,6 +133,18 @@ A configuration flag on a retained legacy binary is not a write barrier.
 The application release deliberately preserves maintenance, timer and
 notification controls. A code deployment never resumes writers or notifications.
 
+Search enablement, provider selection, check-only mode and credentials are
+operator settings. CI rejects them in new packages. Follow the
+[provider verification procedure](discovery-search.md#verify-a-provider-safely)
+to test search independently of scheduled discovery.
+
+Before replaying an older package without check-only support, disable search
+and verify that no work is in flight. The workflow verifies checksums first,
+then removes the historical disabled Google defaults from a temporary settings
+copy. It rejects legacy packages that would enable search. The original
+artifact stays intact. The workflow compares operator controls before and
+after deployment without printing their values.
+
 ## Release and verify
 
 Merge the reviewed change, wait for the **entire main CI run** to succeed, then

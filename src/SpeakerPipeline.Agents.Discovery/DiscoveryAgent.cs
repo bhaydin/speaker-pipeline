@@ -303,7 +303,9 @@ public sealed partial class DiscoveryAgent
             OutputTokens = outputTokens,
             UsageComplete = usageComplete,
             SearchQueries = _diagnostics.SearchAttempts,
-            ConfiguredSearchQueries = _searchOptions.Enabled ? _searchOptions.QueriesForRun().Count() : 0,
+            SearchEmptyQueries = _diagnostics.SearchEmptyQueries,
+            SearchHitQueries = _diagnostics.SearchHitQueries,
+            ConfiguredSearchQueries = _searchOptions.RunDuringDiscovery ? _searchOptions.QueriesForRun().Count() : 0,
         };
 
         runActivity?.SetTag("candidates.fetched", candidates.Count);

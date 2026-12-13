@@ -8,8 +8,13 @@ public sealed class SearchOptions
 {
     public const string SectionName = "Search";
 
-    /// <summary>Whether to run broad search alongside the other discovery sources.</summary>
+    /// <summary>Master switch for both discovery and the protected provider check.</summary>
     public bool Enabled { get; set; }
+
+    /// <summary>When enabled, reserve provider access for the protected check.</summary>
+    public bool CheckOnly { get; set; }
+
+    internal bool RunDuringDiscovery => Enabled && !CheckOnly;
 
     /// <summary>Selects the concrete adapter, e.g. "GoogleProgrammableSearch".</summary>
     public string Provider { get; set; } = "GoogleProgrammableSearch";

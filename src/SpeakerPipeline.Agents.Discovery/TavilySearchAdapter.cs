@@ -17,7 +17,10 @@ public sealed partial class TavilySearchAdapter(HttpClient http, IOptions<Search
     {
         ct.ThrowIfCancellationRequested();
         var key = options.Value.TavilyApiKey;
-        if (string.IsNullOrWhiteSpace(key) || !AuthenticationHeaderValue.TryParse($"Bearer {key}", out var authorization))
+        // When reference resolution fails, the host can supply the literal vault reference.
+        if (string.IsNullOrWhiteSpace(key) ||
+            key.TrimStart().StartsWith("@Microsoft.KeyVault", StringComparison.OrdinalIgnoreCase) ||
+            !AuthenticationHeaderValue.TryParse($"Bearer {key}", out var authorization))
             return new([], "not_configured", Attempted: false, StopRun: true);
 
         var limit = Math.Clamp(maxResults, 1, 10);
@@ -39,6 +42,7 @@ public sealed partial class TavilySearchAdapter(HttpClient http, IOptions<Search
         request.Headers.Authorization = authorization;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(http.Timeout);
+        ct.ThrowIfCancellationRequested();
         try
         {
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
@@ -61,18 +65,14 @@ public sealed partial class TavilySearchAdapter(HttpClient http, IOptions<Search
             }
             return new(hits);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new([], "timeout");
-        }
         catch (JsonException)
         {
             return new([], "invalid_payload");
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException)
         {
-            ct.ThrowIfCancellationRequested();
-            return new([], "request_failed");
+            if (ct.IsCancellationRequested) throw new SearchRequestCanceledException(ex, ct);
+            return new([], ex is OperationCanceledException ? "timeout" : "request_failed");
         }
     }
 

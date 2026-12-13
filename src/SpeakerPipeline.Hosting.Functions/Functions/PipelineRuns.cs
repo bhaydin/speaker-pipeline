@@ -13,7 +13,7 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
     IOptions<PipelineNotificationOptions> pipeline, IOptions<DiscoveryOptions> discoveryOptions,
     IOptions<ScoringAgentOptions> scoringOptions)
 {
-    public async Task<DiscoveryRunReport> DiscoveryAsync(CancellationToken ct)
+    public async Task<DiscoveryRunReport> DiscoveryAsync(bool scheduled, CancellationToken ct)
     {
         var run = await reporter.StartAsync("discovery", ct);
         try
@@ -22,10 +22,14 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
             var f = result.Funnel;
             var metrics = new Dictionary<string, long>
             {
+                ["scheduled discovery"] = scheduled ? 1 : 0,
                 ["candidates"] = f.Targets, ["extracted"] = f.Extracted, ["passed floor"] = f.PassedFloor,
                 ["new"] = f.New, ["updated"] = f.Updated, ["quarantined"] = f.Quarantined,
                 ["tokens"] = f.TotalTokens, ["search queries"] = f.SearchQueries,
                 ["configured search queries"] = f.ConfiguredSearchQueries,
+                ["search empty queries"] = f.SearchEmptyQueries,
+                ["search hit queries"] = f.SearchHitQueries,
+                ["search budget exhausted"] = result.Issues?.Any(i => i.Source == "search" && i.Code == "budget_exhausted") == true ? 1 : 0,
                 ["input tokens"] = f.InputTokens, ["completion tokens"] = f.OutputTokens, ["usage incomplete"] = f.UsageComplete ? 0 : 1,
             };
             foreach (var source in result.SourceCoverage ?? f.CandidatesBySource) metrics["source " + source.Key] = source.Value;
@@ -60,7 +64,8 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
         }
         catch
         {
-            await reporter.CompleteAsync(run, 0, 0, [new("run_failed", "discovery")], true, CancellationToken.None);
+            await reporter.CompleteAsync(run, 0, 0, [new("run_failed", "discovery")], true, CancellationToken.None,
+                metrics: new Dictionary<string, long> { ["scheduled discovery"] = scheduled ? 1 : 0 });
             throw;
         }
     }

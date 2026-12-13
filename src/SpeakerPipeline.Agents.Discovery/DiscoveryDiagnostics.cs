@@ -9,7 +9,14 @@ public sealed class DiscoveryDiagnostics
     private readonly Dictionary<string, int> _shortlistSkips = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, int> ShortlistSkips => _shortlistSkips;
     public int SearchAttempts { get; private set; }
+    public int SearchEmptyQueries { get; private set; }
+    public int SearchHitQueries { get; private set; }
     public void CountSearchAttempt() => SearchAttempts++;
+    public void CountSearchSuccess(int hits)
+    {
+        if (hits == 0) SearchEmptyQueries++;
+        else SearchHitQueries++;
+    }
     public void BudgetSkipped(string source, int count)
     {
         if (count <= 0) return;
@@ -23,5 +30,7 @@ public sealed class DiscoveryDiagnostics
         _issues.Clear();
         _shortlistSkips.Clear();
         SearchAttempts = 0;
+        SearchEmptyQueries = 0;
+        SearchHitQueries = 0;
     }
 }

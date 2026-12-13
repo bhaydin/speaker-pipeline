@@ -90,6 +90,9 @@ public sealed record DiscoveryFunnel
 
     /// <summary>Search provider HTTP attempts this run, including failures.</summary>
     public int SearchQueries { get; init; }
+    /// <summary>Successful provider responses, split before URL deduplication and page fetching.</summary>
+    public int SearchEmptyQueries { get; init; }
+    public int SearchHitQueries { get; init; }
     /// <summary>Configured, nonblank queries eligible within the run budget.</summary>
     public int ConfiguredSearchQueries { get; init; }
 }
