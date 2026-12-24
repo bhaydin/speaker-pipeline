@@ -170,6 +170,13 @@ public static class DashboardAuthentication
     public static void MapDashboard(this WebApplication app)
     {
         if (!app.Configuration.GetValue<bool>("Dashboard:Enabled")) return;
+        var rootHost = app.Configuration["Dashboard:RootHost"]?.Trim();
+        if (rootHost is not null && Uri.CheckHostName(rootHost) == UriHostNameType.Dns)
+        {
+            app.MapMethods("/", [HttpMethods.Get, HttpMethods.Head], () => Results.LocalRedirect("/dashboard/"))
+                .RequireHost(rootHost).AllowAnonymous();
+        }
+
         app.MapGet("/v1/dashboard/session", async (HttpContext context, IAntiforgery antiforgery) =>
         {
             var section = app.Configuration.GetSection("Dashboard");

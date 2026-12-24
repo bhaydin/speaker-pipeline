@@ -164,6 +164,45 @@ public sealed class DashboardAuthenticationTests
     }
 
     [Theory]
+    [InlineData(true, "")]
+    [InlineData(true, "*.example.org")]
+    [InlineData(false, "backstage.example.org")]
+    public async Task Root_redirect_requires_an_enabled_dashboard_and_explicit_hostname(bool enabled, string host)
+    {
+        await using var basis = new TestWebApplicationFactory();
+        await using var app = Configure(basis).WithWebHostBuilder(builder => builder
+            .UseSetting("Dashboard:Enabled", enabled.ToString())
+            .UseSetting("Dashboard:RootHost", host));
+        using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var response = await client.GetAsync("https://backstage.example.org/");
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("HEAD")]
+    public async Task Dashboard_host_root_redirects_locally_and_leaves_the_API_host_unchanged(string method)
+    {
+        await using var basis = new TestWebApplicationFactory();
+        await using var app = Configure(basis).WithWebHostBuilder(builder =>
+            builder.UseSetting("Dashboard:RootHost", "backstage.example.org"));
+        using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(new HttpMethod(method), "https://backstage.example.org/?returnUrl=https://other.example.org");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/dashboard/", response.Headers.Location?.OriginalString);
+
+        using var landing = await client.GetAsync("https://backstage.example.org/dashboard/");
+        Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
+        using var original = await client.GetAsync("https://api.example.org/");
+        Assert.Equal(HttpStatusCode.NotFound, original.StatusCode);
+        using var originalDashboard = await client.GetAsync("https://api.example.org/dashboard/");
+        Assert.Equal(HttpStatusCode.OK, originalDashboard.StatusCode);
+        using var data = await client.GetAsync("https://backstage.example.org/v1/opportunities");
+        Assert.Equal(HttpStatusCode.Unauthorized, data.StatusCode);
+    }
+
+    [Theory]
     [InlineData("/dashboard")]
     [InlineData("/dashboard/")]
     public async Task Dashboard_shell_does_not_redirect_to_itself(string path)
