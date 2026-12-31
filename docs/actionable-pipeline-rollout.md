@@ -64,6 +64,14 @@ in the existing hosting environment's Key Vault. Configure the API with:
 - `Dashboard__ClientSecret`: a Key Vault reference to its client credential.
 - `Dashboard__Enabled=true` after setup and state migration.
 
+For an optional custom dashboard hostname, bind the domain and HTTPS certificate
+to the same App Service. Add `https://<custom-host>/signin-dashboard` to the
+existing Entra web redirect URIs and retain the original callback. Set
+`Dashboard__RootHost` to the bare DNS name, for example `backstage.example.org`.
+Only GET and HEAD at that host's root redirect to the local `/dashboard/` path.
+The original API hostname and dashboard links remain available. Omit the setting
+to leave all root routes unchanged.
+
 The release workflow also sets `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` on
 the API. App Service terminates TLS before forwarding to Kestrel; the dashboard
 consumes only the final `X-Forwarded-Proto` hop before authentication, so its
