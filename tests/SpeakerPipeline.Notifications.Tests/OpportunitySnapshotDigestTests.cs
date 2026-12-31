@@ -27,6 +27,7 @@ public sealed class OpportunitySnapshotDigestTests
     public void Snapshot_prefers_fit_rationale_and_includes_change_explanation_once()
     {
         var opportunity = Opportunity("changed", Recommendation.SubmitNow, OpportunityStatus.Monitor);
+        opportunity = opportunity with { Event = opportunity.Event with { CfpDeadline = Now.AddDays(2) } };
         opportunity = opportunity with { LatestDecision = opportunity.LatestDecision! with { FitRationale = "Audience matches the workshop.", Rationale = "Legacy general rationale." } };
         var notice = OpportunitySnapshotDigest.Build([opportunity], new Dictionary<string, OpportunityVerdictChange>
         { [opportunity.Slug] = new(EventCategory.Monitor, Recommendation.SubmitNow, "CFP opened with a suitable track.") }, Now);
@@ -37,6 +38,8 @@ public sealed class OpportunitySnapshotDigestTests
         Assert.Contains("Verdict changed: Monitor → SubmitNow.", item.Detail);
         var cached = OpportunitySnapshotDigest.Build([opportunity], new Dictionary<string, OpportunityVerdictChange>(), Now.AddDays(1));
         Assert.Equal(notice.DeliveryKey, cached.DeliveryKey);
+        var expired = OpportunitySnapshotDigest.Build([opportunity], new Dictionary<string, OpportunityVerdictChange>(), Now.AddDays(2));
+        Assert.Empty(expired.Groups);
     }
 
     [Fact]
