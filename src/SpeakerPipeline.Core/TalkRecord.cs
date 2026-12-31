@@ -22,5 +22,7 @@ public sealed record TalkRecord
     public bool Retired { get; init; }
     /// <summary>Optional reviewed mapping; legacy Slug remains the submission identity.</summary>
     public string? CatalogTalkId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ETag { get; init; }
     public int SchemaVersion { get; init; } = 1;
 }

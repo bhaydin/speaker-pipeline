@@ -13,6 +13,82 @@ public sealed class PlanningSubmissionTests
     }
 
     [MaintenanceAzuriteFact]
+    public async Task Planning_creates_and_maps_once_and_preserves_distinct_confirmed_proposals()
+    {
+        var tables = new TableServiceClient(Environment.GetEnvironmentVariable("PIPELINE_AZURITE_CONNECTION_STRING"));
+        Assert.True(tables.Uri.IsLoopback);
+        var suffix = Guid.NewGuid().ToString("n");
+        var opportunities = tables.GetTableClient("O" + suffix);
+        var submissions = tables.GetTableClient("S" + suffix);
+        var talkTable = tables.GetTableClient("T" + suffix);
+        var catalogTable = tables.GetTableClient("C" + suffix);
+        await Task.WhenAll(opportunities.CreateAsync(), submissions.CreateAsync(), talkTable.CreateAsync(), catalogTable.CreateAsync());
+        try
+        {
+            var clock = new FixedClock();
+            var talks = new TalkRepository(talkTable, NullLogger<TalkRepository>.Instance);
+            var catalog = new CatalogRepository(catalogTable);
+            var source = new CatalogSource("fictional", "sample", "revision", "hash");
+            var snapshot = new CatalogSnapshot
+            {
+                GenerationId = Guid.NewGuid().ToString("N"),
+                Talks = [new() { TalkId = "river-history", CurrentVersionId = "first", Title = "River history", Source = source }],
+                Versions = [new() { TalkId = "river-history", VersionId = "first", Title = "River history", Source = source }]
+            };
+            await catalog.PublishAsync(new(snapshot, null));
+            var register = new PlanningTalkService(talkTable, talks, catalog, clock);
+            var create = new PlanningTalkRequest { Operation = PlanningTalkOperation.Create, IdempotencyKey = "create",
+                TalkSlug = "rivers", CanonicalTitle = "Rivers" };
+            var created = await register.RegisterAsync(create, null, "owner", default);
+            Assert.Equal(Lane.Unclassified, created.Lane);
+            Assert.Equal(created, await register.RegisterAsync(create, null, "owner", default));
+            await Assert.ThrowsAsync<ArgumentException>(() => register.RegisterAsync(create, null, "other", default));
+            await Assert.ThrowsAsync<ArgumentException>(() => register.RegisterAsync(create with { CanonicalTitle = "Other" }, null, "owner", default));
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => register.RegisterAsync(create with { IdempotencyKey = "overwrite" }, null, "owner", default));
+            var matching = create with { TalkSlug = "different", CanonicalTitle = "River history" };
+            await Assert.ThrowsAsync<PlanningTalkMatchException>(() => register.RegisterAsync(matching, null, "owner", default));
+            await register.RegisterAsync(matching with { ConfirmDistinct = true }, null, "owner", default);
+            var map = new PlanningTalkRequest { Operation = PlanningTalkOperation.Map, IdempotencyKey = "map", TalkSlug = "rivers",
+                CatalogTalkId = "river-history", ExpectedGenerationId = snapshot.GenerationId };
+            var before = (await talks.GetAsync("rivers"))!;
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => register.RegisterAsync(map, "stale", "owner", default));
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => register.RegisterAsync(map with { ExpectedGenerationId = "stale" }, before.ETag, "owner", default));
+            var mappings = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => register.RegisterAsync(map, before.ETag, "owner", default)));
+            Assert.Equal(mappings[0], mappings[1]);
+            Assert.Equal("river-history", (await talks.GetAsync("rivers"))!.CatalogTalkId);
+            Assert.Equal(created, await register.RegisterAsync(create, null, "owner", default));
+            Assert.Equal("owner", (await talkTable.GetEntityAsync<TableEntity>("talks", "rivers")).Value.GetString("PlanningMapActor"));
+            Assert.Equal(2, (await talks.GetAllAsync()).Count);
+            var board = new OpportunityRepository(opportunities, clock);
+            var records = new SubmissionRepository(submissions, NullLogger<SubmissionRepository>.Instance);
+            var service = new PlanningSubmissionService(opportunities, submissions, board, records, talks, catalog, clock);
+            var edition = await board.UpsertFactsAsync(new() { Slug = "fictional", Name = "Fictional",
+                Category = EventCategory.Monitor, Priority = Priority.Medium, EventType = EventType.Conference });
+            var lineage = new SubmissionLineage("river-history", "first", snapshot.GenerationId, "proposal-a", "Workshop, 45 min", "Date", "Receipt");
+            var first = new PlanningSubmissionRequest { SubmissionId = "a", IdempotencyKey = "a", TalkSlug = "river-history",
+                Status = SubmissionStatus.Submitted, TalkTitleUsed = "River history", AbstractUsed = "Exact proposal",
+                SubmittedOnUtc = clock.GetUtcNow().UtcDateTime.Date, Lineage = lineage };
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, first with { Lineage = lineage with { CatalogVersionId = "missing" } }, edition.ETag, "owner"));
+            var saved = await service.RecordAsync(edition.Slug, first, edition.ETag, "owner");
+            var remaining = await service.ReconcileAsync(edition.Slug, ["a", "b"], default);
+            Assert.Equal(["b"], remaining.Missing);
+            var second = first with { SubmissionId = "b", IdempotencyKey = "b", AbstractUsed = "Another proposal", Lineage = lineage with { ProposalRevision = "proposal-b" } };
+            var savedSecond = await service.RecordAsync(edition.Slug, second, remaining.ETag, "owner");
+            Assert.Empty((await service.ReconcileAsync(edition.Slug, ["a", "b"], default)).Missing);
+            var outcome = first with { IdempotencyKey = "update-a", ExpectedSubmissionETag = saved.Submission.ETag,
+                TalkSlug = "rivers", Status = SubmissionStatus.Accepted, Lineage = null };
+            await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, outcome with { Lineage = second.Lineage }, savedSecond.Opportunity.ETag, "owner"));
+            var accepted = await service.RecordAsync(edition.Slug, outcome, savedSecond.Opportunity.ETag, "owner");
+            Assert.Equal(lineage, accepted.Submission.Lineage);
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => records.UpsertAsync(accepted.Submission with { AbstractUsed = "Altered" }));
+            await records.UpsertAsync(accepted.Submission with { Lineage = null, Notes = "Legacy reminder" });
+            Assert.Equal(lineage, (await records.GetAsync(edition.Slug, "a"))!.Lineage);
+            Assert.Equal(SubmissionStatus.Submitted, (await records.GetAsync(edition.Slug, "b"))!.Status);
+        }
+        finally { await Task.WhenAll(submissions.DeleteAsync(), opportunities.DeleteAsync(), talkTable.DeleteAsync(), catalogTable.DeleteAsync()); }
+    }
+
+    [MaintenanceAzuriteFact]
     public async Task Interrupted_submission_resumes_and_multiple_talks_reconcile_with_owner_history()
     {
         var tables = new TableServiceClient(Environment.GetEnvironmentVariable("PIPELINE_AZURITE_CONNECTION_STRING"));
@@ -45,6 +121,10 @@ public sealed class PlanningSubmissionTests
             Assert.Empty(await records.GetForEventAsync(edition.Slug));
             await Assert.ThrowsAsync<IOException>(() => interrupted.RecordAsync(edition.Slug, request, edition.ETag, "owner"));
             var written = Assert.Single(await records.GetForEventAsync(edition.Slug));
+            var partial = await service.ReconcileAsync(edition.Slug, [written.SubmissionId, "missing"], default);
+            Assert.Equal(written.SubmissionId, partial.Pending);
+            Assert.Empty(partial.Recorded);
+            Assert.Equal(["missing"], partial.Missing);
             Assert.Equal("rivers-2026-12-02", written.SubmissionId);
             Assert.Null((await board.GetAsync(edition.Slug))!.RecordedSubmissionStatus);
             await board.ApplyActionAsync(edition.Slug, new() { Action = OpportunityAction.AppendNote, Note = "Owner edit", IdempotencyKey = "append" },

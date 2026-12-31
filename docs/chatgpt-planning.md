@@ -29,6 +29,20 @@ readable and detailed evidence is null. A planned engagement remains planned unt
 An earlier delivery, abstract, eligible status or linked deck cannot establish that the
 current version or a demonstration is ready. Keep source details in the private planning session.
 
+## Talk registration and submission history
+
+Use `register_talk` after the owner resolves which existing identity to map or
+which new concept to register. For a new concept leave an unknown lane unclassified.
+Preserve the exact submitted copy and confirmed form selections with
+`record_submission`. Owner approval of a draft alone is insufficient.
+Give each confirmed proposal a stable submission ID and use `reconcile_submissions`
+to find missing or interrupted sessions before a retry. See
+[planning identity and recovery](planning-identity.md).
+
+Use `list_edition_reviews` to inspect ambiguous discovery candidates.
+Use `resolve_edition_review` only after the owner selects an existing edition,
+a new slug or dismissal. Refresh both versions before retrying a conflicted attachment.
+
 ## Hosting and identity
 
 Personal Pro supports read/fetch on externally hosted custom MCP connections. A private Site can publish a plugin with write tools. This release uses the Site for the transport and the existing Azure API and discovery Function for all business operations. The older Azure Functions MCP adapter remains usable locally. [Site-hosted plugins](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) · [Custom connections](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)

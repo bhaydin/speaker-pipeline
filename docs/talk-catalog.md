@@ -5,6 +5,14 @@ It preserves one identity per reusable talk, its substantive versions, and its
 separate engagements. It never writes to either source repository. Existing
 tracker talk slugs and submission references remain unchanged.
 
+## Planning identity
+
+The [planning identity commands](planning-identity.md) let the owner register
+an unclassified concept or conditionally link an existing legacy slug to an
+observed catalog generation. Previously reviewed aliases retain precedence.
+Titles are search hints. Version and submission identity come from explicit
+references. Registration and mapping do not change either source repository.
+
 ## Configuration and rollout
 
 The API owns the `Catalog` Azure Table (`Storage:CatalogTableName` overrides the

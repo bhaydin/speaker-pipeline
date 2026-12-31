@@ -11,6 +11,28 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
     private const string Pending = "PendingPlanningSubmission";
     private static readonly JsonSerializerOptions Json = OpportunityRepository.Json;
 
+    public async Task<SubmissionReconciliation> ReconcileAsync(string eventSlug, string[] expectedIds, CancellationToken ct)
+    {
+        if (!SlugSanitizer.IsValid(eventSlug) || expectedIds.Length is < 1 or > 20 ||
+            expectedIds.Any(id => !SlugSanitizer.IsValid(id) || id.Length > 500) ||
+            expectedIds.Distinct(StringComparer.Ordinal).Count() != expectedIds.Length)
+            throw new ArgumentException("Supply 1 to 20 distinct confirmed submission IDs for one edition.");
+        _ = await board.GetAsync(eventSlug, ct) ?? throw new KeyNotFoundException();
+        var submitted = await records.GetForEventAsync(eventSlug, ct);
+        var row = (await opportunities.GetEntityAsync<TableEntity>(eventSlug, OpportunityRepository.CurrentRow, cancellationToken: ct)).Value;
+        string? pending = null;
+        if (row.GetString(Pending) is { } key)
+        {
+            var operation = (await opportunities.GetEntityAsync<TableEntity>(eventSlug, key, cancellationToken: ct)).Value;
+            if (operation.GetString("State") != "Pending")
+                throw new OpportunityConflictException("The submission records changed. Reconcile again.");
+            pending = Read<SubmissionRecord>(operation, "Submission").SubmissionId;
+        }
+        var found = submitted.Select(s => s.SubmissionId).ToHashSet(StringComparer.Ordinal);
+        return new(expectedIds.Where(id => id != pending && found.Contains(id)).ToArray(),
+            expectedIds.Where(id => id != pending && !found.Contains(id)).ToArray(), pending, OpportunityRepository.Read(row).ETag);
+    }
+
     public async Task<PlanningSubmissionResult> RecordAsync(string eventSlug, PlanningSubmissionRequest request, string expectedETag,
         string actor, CancellationToken ct = default)
     {
@@ -73,8 +95,9 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
                 talkSlug = await ResolveTalkSlugAsync(talkSlug, ct);
             if (existing.TalkSlug != talkSlug || (request.TalkTitleUsed is { } title && title != existing.TalkTitleUsed) ||
                 (request.AbstractUsed is { } text && text != existing.AbstractUsed) ||
-                (request.SubmittedOnUtc is { } date && date != existing.SubmittedOnUtc))
-                throw new ArgumentException("The selected submission has a different talk, original title, abstract or submission date.");
+                (request.SubmittedOnUtc is { } date && date != existing.SubmittedOnUtc) ||
+                (request.Lineage is not null && request.Lineage != existing.Lineage))
+                throw new ArgumentException("The selected submission has a different talk, original copy, date or lineage.");
             var decision = request.DecisionReceivedUtc ?? (request.Status == existing.Status ? existing.DecisionReceivedUtc : null);
             ValidateDates(existing.SubmittedOnUtc, decision);
             return existing with { Status = request.Status, ETag = null, DecisionReceivedUtc = decision };
@@ -85,16 +108,36 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
         if (request.TalkTitleUsed.Length > 32000 || request.AbstractUsed.Length > 32000)
             throw new ArgumentException("The title and abstract must each fit in a submission text field (32000 characters).");
         ValidateDates(actualDate, request.DecisionReceivedUtc);
+        if (request.Lineage is { } lineage) await ValidateLineageAsync(talkSlug, lineage, ct);
         var recorded = await records.GetForEventAsync(opportunity.Slug, ct);
         if (recorded.Any(s => s.TalkSlug == talkSlug && s.SubmittedOnUtc.UtcDateTime.Date == actualDate.UtcDateTime.Date &&
-            s.TalkTitleUsed == request.TalkTitleUsed && s.AbstractUsed == request.AbstractUsed))
+            s.TalkTitleUsed == request.TalkTitleUsed && s.AbstractUsed == request.AbstractUsed &&
+            s.Lineage?.FormSelections == request.Lineage?.FormSelections))
             throw new OpportunityConflictException("This talk and submission already exist on this edition. Select the recorded submission.", opportunity);
         return new()
         {
             EventSlug = opportunity.Slug, EventName = opportunity.Event.Name, SubmissionId = id!, TalkSlug = talkSlug,
             TalkTitleUsed = request.TalkTitleUsed, AbstractUsed = request.AbstractUsed, SubmittedOnUtc = actualDate,
-            Status = request.Status, DecisionReceivedUtc = request.DecisionReceivedUtc,
+            Status = request.Status, DecisionReceivedUtc = request.DecisionReceivedUtc, Lineage = request.Lineage,
         };
+    }
+
+    private async Task ValidateLineageAsync(string slug, SubmissionLineage lineage, CancellationToken ct)
+    {
+        if (lineage.SubmittedPrecision is not (null or "Date" or "Instant") ||
+            lineage.ConfirmationSource?.Length > 1000 || lineage.ProposalRevision?.Length > 256 ||
+            JsonSerializer.Serialize(lineage).Length > 32000)
+            throw new ArgumentException("Invalid precision or oversized submission evidence.");
+        if (lineage.CatalogTalkId is null && lineage.CatalogVersionId is null && lineage.CatalogGenerationId is null) return;
+        if (catalog is null || string.IsNullOrWhiteSpace(lineage.CatalogTalkId) || string.IsNullOrWhiteSpace(lineage.CatalogVersionId) ||
+            string.IsNullOrWhiteSpace(lineage.CatalogGenerationId))
+            throw new ArgumentException("Catalog lineage requires an exact talk, version and observed generation.");
+        var snapshot = await catalog.GetGenerationAsync(lineage.CatalogGenerationId, ct);
+        var talk = await talks.GetAsync(slug, ct);
+        if (snapshot is null || talk is null ||
+            (snapshot.LegacyTalkAliases.GetValueOrDefault(slug) ?? talk.CatalogTalkId) != lineage.CatalogTalkId ||
+            !snapshot.Versions.Any(v => v.TalkId == lineage.CatalogTalkId && v.VersionId == lineage.CatalogVersionId))
+            throw new ArgumentException("The talk and version do not match that catalog generation.");
     }
 
     private void ValidateDates(DateTimeOffset submission, DateTimeOffset? decision)

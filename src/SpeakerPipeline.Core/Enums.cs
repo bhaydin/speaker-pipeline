@@ -91,6 +91,7 @@ public enum Lane
     HybridAgents,
     M365Governance,
     PracticalEnterpriseAI,
+    Unclassified,
 }
 
 public enum SourceSeenOn

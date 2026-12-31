@@ -12,7 +12,7 @@ internal sealed class TalkRepository(TableClient client, ILogger<TalkRepository>
         try
         {
             var response = await client.GetEntityAsync<TableEntity>(Mapping.TalksPartitionKey, slug, cancellationToken: ct).ConfigureAwait(false);
-            return Mapping.ToTalkRecord(response.Value);
+            return Mapping.ToTalkRecord(response.Value) with { ETag = response.Value.ETag.ToString() };
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
@@ -44,7 +44,7 @@ internal sealed class TalkRepository(TableClient client, ILogger<TalkRepository>
         var query = client.QueryAsync<TableEntity>(filter: filter, cancellationToken: ct);
         await foreach (var entity in query.ConfigureAwait(false))
         {
-            list.Add(Mapping.ToTalkRecord(entity));
+            list.Add(Mapping.ToTalkRecord(entity) with { ETag = entity.ETag.ToString() });
         }
         return list;
     }

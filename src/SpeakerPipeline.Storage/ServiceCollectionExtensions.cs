@@ -60,6 +60,11 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<StorageOptions>>().Value.OpportunitiesEnabled));
         services.AddSingleton<IOpportunityRepository>(sp => sp.GetRequiredService<OpportunityRepository>());
         services.AddSingleton<IPlanningLeadService>(sp => sp.GetRequiredService<OpportunityRepository>());
+        services.AddSingleton<IPlanningTalkService>(sp => new PlanningTalkService(
+            sp.GetRequiredService<TableServiceClient>().GetTableClient(sp.GetRequiredService<IOptions<StorageOptions>>().Value.TalksTableName),
+            sp.GetRequiredService<ITalkRepository>(),
+            configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null,
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IOpportunityMigrationService, OpportunityMigrationService>();
         services.AddSingleton<IPlanningSubmissionService>(sp =>
         {

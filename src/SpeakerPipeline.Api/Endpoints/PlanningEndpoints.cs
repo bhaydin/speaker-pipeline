@@ -46,6 +46,27 @@ internal static class PlanningEndpoints
         group.MapGet("/talks", async (ITalkRepository talks, CancellationToken ct) =>
             (await talks.GetAllAsync(ct)).Select(t => new { t.Slug, t.CanonicalTitle, t.CatalogTalkId, t.Retired }));
         group.MapGet("/talks/evidence", PlanningCatalogQuery.ReadAsync);
+        group.MapPost("/talks/register", async (PlanningTalkRequest request, HttpContext context, IPlanningTalkService service, CancellationToken ct) =>
+        {
+            var headers = context.Request.Headers;
+            if (headers["Idempotency-Key"].ToString() != request.IdempotencyKey || string.IsNullOrWhiteSpace(request.IdempotencyKey))
+                return Results.StatusCode(428);
+            string? version = null;
+            if (request.Operation == PlanningTalkOperation.Create)
+            {
+                if (headers.IfNoneMatch != "*" || headers.IfMatch.Count != 0) return Results.StatusCode(428);
+            }
+            else if (headers.IfNoneMatch.Count != 0 || !Conditional(context, request.IdempotencyKey, out version))
+                return Results.StatusCode(428);
+            try { return Results.Ok(await service.RegisterAsync(request, version, context.User.FindFirstValue("oid")!, ct)); }
+            catch (PlanningTalkMatchException ex)
+            {
+                return Results.Conflict(new { error = ex.Message, ex.Slugs, ex.CatalogIds });
+            }
+        });
+        group.MapGet("/opportunities/{slug}/submissions/reconcile",
+            (string slug, string[] submissionId, IPlanningSubmissionService service, CancellationToken ct) =>
+                service.ReconcileAsync(slug, submissionId, ct));
         group.MapPost("/opportunities/{slug}/actions", async (string slug, OpportunityActionRequest action, HttpContext context, IOpportunityRepository repo, CancellationToken ct) =>
         {
             if (!Conditional(context, action.IdempotencyKey, out var version)) return Results.StatusCode(428);
@@ -67,6 +88,7 @@ internal static class PlanningEndpoints
             return Results.Ok(new { result.Submission, result.Opportunity.ETag, result.Opportunity.Status, result.Opportunity.RecordedSubmissionStatus });
         });
         group.MapPost("/ingest", Ingest);
+        group.MapEditionReviews();
     }
 
     private static bool Conditional(HttpContext context, string key, out string version)

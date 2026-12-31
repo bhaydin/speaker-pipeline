@@ -196,9 +196,9 @@ test("discovery distinguishes read/write tools and rejects calls without a Site 
   const discovered = await (await rpc("server/discover")).json();
   assert.deepEqual(discovered.result.supportedVersions, ["2026-07-28"]);
   const { result } = await (await rpc("tools/list")).json();
-  assert.equal(result.tools.length, 7);
+  assert.equal(result.tools.length, 11);
   assert.equal(result.tools.find(t => t.name === "get_talk_evidence").annotations.readOnlyHint, true);
-  assert.deepEqual(result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ["update_backlog", "add_lead_from_url", "record_submission"]);
+  assert.deepEqual(result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ["update_backlog", "add_lead_from_url", "record_submission", "register_talk", "resolve_edition_review"]);
   assert.equal((await rpc("tools/call", { name: "list_talks", arguments: {} }, "")).status, 401);
 });
 
@@ -431,6 +431,47 @@ test("reads, confirmed submissions and stale edits use the intended owner API ro
   }
   assert.deepEqual(Object.fromEntries(requests[5].url.searchParams), { text: "Earlier title & context", offset: "0", limit: "5" });
   assert.equal(requests[6].url.searchParams.get("talkId"), "sample/with?punctuation");
+});
+
+test("talk registration, reconciliation and edition review use observed tokens and stable retries", async t => {
+  const { send, submit, rpc } = setup();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    const url = new URL(uri);
+    if (url.hostname === "login.microsoftonline.com") return Response.json({ access_token: "test-access", refresh_token: "test-refresh", expires_in: 3600 });
+    if (url.pathname.endsWith("/session")) return Response.json({ connected: true });
+    requests.push({ url, init });
+    return Response.json({ saved: true });
+  });
+  const state = new URL((await submit("/connect")).headers.get("location")).searchParams.get("state");
+  assert.equal((await send("/oauth/complete?code=test&state=" + state)).status, 303);
+  const invoke = async (name, args) => (await (await rpc("tools/call", { name, arguments: args })).json()).result;
+  await invoke("register_talk", { operation: "Create", talkSlug: "river", canonicalTitle: "River" });
+  await invoke("register_talk", { operation: "Map", talkSlug: "river", catalogTalkId: "catalog-river", expectedGenerationId: "g", etag: "before" });
+  const lineage = { catalogTalkId: "catalog-river", catalogGenerationId: "g", catalogVersionId: "v", submittedPrecision: "Date", formSelections: "Workshop" };
+  await invoke("record_submission", { slug: "edition", etag: "record", talkSlug: "river", status: "Submitted", submissionId: "one", lineage });
+  await invoke("reconcile_submissions", { slug: "edition", submissionIds: ["one", "two"] });
+  assert.equal((await invoke("reconcile_submissions", { slug: "edition", submissionIds: [] })).isError, true);
+  await invoke("list_edition_reviews", { offset: 3, limit: 2 });
+  const attach = { action: "Attach", reviewId: "review", etag: "review-version", targetSlug: "existing", targetETag: "target-version" };
+  assert.equal((await invoke("resolve_edition_review", { ...attach, targetETag: "*" })).isError, true);
+  assert.equal((await invoke("resolve_edition_review", { ...attach, action: "Create" })).isError, true);
+  assert.equal((await invoke("resolve_edition_review", { ...attach, action: "Dismiss" })).isError, true);
+  await invoke("resolve_edition_review", attach);
+  await invoke("resolve_edition_review", attach);
+  assert.equal(requests.length, 7);
+  assert.equal(requests[0].url.pathname, "/v1/planning/talks/register");
+  assert.equal(requests[0].init.headers["If-None-Match"], "*");
+  assert.equal(requests[1].init.headers["If-Match"], "before");
+  assert.deepEqual(JSON.parse(requests[2].init.body).lineage, lineage);
+  assert.equal(requests[3].url.pathname, "/v1/planning/opportunities/edition/submissions/reconcile");
+  assert.deepEqual(requests[3].url.searchParams.getAll("submissionId"), ["one", "two"]);
+  assert.equal(requests[4].url.pathname, "/v1/planning/edition-reviews");
+  assert.equal(requests[4].url.searchParams.get("offset"), "3");
+  assert.equal(requests[5].url.pathname, "/v1/planning/edition-reviews/resolve");
+  assert.equal(requests[5].init.headers["If-Match"], "review-version");
+  assert.equal(JSON.parse(requests[5].init.body).targetETag, "target-version");
+  assert.equal(JSON.parse(requests[5].init.body).idempotencyKey, requests[6].init.headers["Idempotency-Key"]);
 });
 
 test("disconnect during account verification prevents an old callback from linking again", async t => {
