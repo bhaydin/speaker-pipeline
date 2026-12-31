@@ -194,12 +194,33 @@ public sealed class DashboardAuthenticationTests
 
         using var landing = await client.GetAsync("https://backstage.example.org/dashboard/");
         Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
-        using var original = await client.GetAsync("https://api.example.org/");
+        using var originalRequest = new HttpRequestMessage(new HttpMethod(method), "https://api.example.org/");
+        using var original = await client.SendAsync(originalRequest);
         Assert.Equal(HttpStatusCode.NotFound, original.StatusCode);
         using var originalDashboard = await client.GetAsync("https://api.example.org/dashboard/");
         Assert.Equal(HttpStatusCode.OK, originalDashboard.StatusCode);
         using var data = await client.GetAsync("https://backstage.example.org/v1/opportunities");
         Assert.Equal(HttpStatusCode.Unauthorized, data.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("OPTIONS")]
+    public async Task Unsupported_root_methods_return_405_only_on_the_dashboard_host(string method)
+    {
+        await using var basis = new TestWebApplicationFactory();
+        await using var app = Configure(basis).WithWebHostBuilder(builder =>
+            builder.UseSetting("Dashboard:RootHost", "backstage.example.org"));
+        using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var dashboardRequest = new HttpRequestMessage(new HttpMethod(method), "https://backstage.example.org/");
+        using var dashboard = await client.SendAsync(dashboardRequest);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, dashboard.StatusCode);
+        Assert.Equal(["GET", "HEAD"], dashboard.Content.Headers.Allow);
+
+        using var apiRequest = new HttpRequestMessage(new HttpMethod(method), "https://api.example.org/");
+        using var api = await client.SendAsync(apiRequest);
+        Assert.Equal(HttpStatusCode.NotFound, api.StatusCode);
+        Assert.Empty(api.Content.Headers.Allow);
     }
 
     [Theory]

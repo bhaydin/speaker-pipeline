@@ -173,8 +173,15 @@ public static class DashboardAuthentication
         var rootHost = app.Configuration["Dashboard:RootHost"]?.Trim();
         if (rootHost is not null && Uri.CheckHostName(rootHost) == UriHostNameType.Dns)
         {
-            app.MapMethods("/", [HttpMethods.Get, HttpMethods.Head], () => Results.LocalRedirect("/dashboard/"))
-                .RequireHost(rootHost).AllowAnonymous();
+            // MapMethods can produce a 405 before routing checks the host.
+            app.Map("/", (HttpRequest request, HttpResponse response) =>
+            {
+                if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+                    return Results.LocalRedirect("/dashboard/");
+
+                response.Headers.Allow = "GET, HEAD";
+                return Results.StatusCode(StatusCodes.Status405MethodNotAllowed);
+            }).RequireHost(rootHost).AllowAnonymous();
         }
 
         app.MapGet("/v1/dashboard/session", async (HttpContext context, IAntiforgery antiforgery) =>
