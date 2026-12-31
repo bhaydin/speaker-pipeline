@@ -17,8 +17,10 @@ Set `Search__Enabled=false` to roll back to feeds, watchlists and tracked rechec
 
 ## Public community and organizer sources
 
-The production release settings include fourteen targeted queries: the existing
-ten Sessionize and PaperCall queries, plus four public source families.
+The production release settings include ten Sessionize and PaperCall queries,
+four public source families and two searches without a domain restriction.
+Those two searches look for AI engineering and agent conferences and for
+industry calls in manufacturing, financial services and law.
 
 | Source family | Discovery purpose |
 | --- | --- |
@@ -31,16 +33,15 @@ The additions use generic public domains and speaker-intake terms, without
 private pipeline targets, contacts or owner notes. Domain filters and ungrouped
 search terms are compatible with the existing adapters; do not combine `site:`
 filters with parenthesized Boolean groups, which Tavily rejects before sending a
-request. Existing evaluation determines topical fit. The queries are interleaved
-while preserving the original queries and their relative order. The
-release sets `Search__MaxQueriesPerRun=14` so the four additions are eligible
-instead of being silently omitted by the previous ten-query limit.
+request. Existing evaluation determines topical fit. The two generic searches
+follow the original fourteen queries. The release sets
+`Search__MaxQueriesPerRun=16` so both are eligible within the run limit.
 
 The result limit remains ten per query. Tavily retains its shared five-minute
 search/page-fetch budget, and discovery retains its existing extraction budget
-and priority for watchlists and tracked rechecks. Fourteen searches can return
-up to 140 result slots before deduplication; these are candidate hits, not 140
-extractions or confirmed opportunities. Exhausted budgets can still prevent a
+and priority for watchlists and tracked rechecks. Sixteen searches can return
+up to 160 candidate hits before deduplication. Each extraction still counts
+against the shared page limit. Exhausted budgets can still prevent a
 source from contributing an extracted candidate in a particular run.
 
 These queries use the existing search adapter and single-page verification.
@@ -60,18 +61,41 @@ clear check-only mode, change notifications or resume a paused timer. Until that
 release completes, production retains its previous configuration. If search is
 disabled, the new queries remain inactive.
 
-Validate that the settings contain fourteen unique-string query entries, preserve
-all ten previous queries, and allow all fourteen within the configured query cap.
+Validate that the settings contain sixteen unique query entries, preserve
+all fourteen previous queries, and allow all sixteen within the configured cap.
 After release, check the normal scheduled run's configured-query count and
 attempt count without triggering an extra discovery run. A configured count of
-fourteen does not prove fourteen successful provider calls or verified coverage
-from all four new source families. Review the existing source-failure and budget
+sixteen does not prove sixteen successful provider calls or verified coverage.
+Review the existing source-failure and budget
 metrics before describing the rollout as verified.
 
-Agent-eval assessment: this is a configuration and documentation change. It does
-not change extraction prompts, parsing, reconciliation or scoring decisions, so
-no new decision-branch golden is required. Existing unit and deterministic eval
-suites remain blocking CI checks.
+Include at least one AI-native and one industry target in the frozen private
+seven-day replay described below. Keep the broad confs.tech `general` feed
+excluded. The December 8 assessment found two additional open calls among
+18 additional events, neither in the United States.
+
+## Discovery selection and measurement
+
+Tracked rechecks prioritize outstanding deadlines in the next 14 days across
+imported, directory and other tracked records. A call that could close before
+the next 05:00 UTC run comes first, followed by calendar date and owner
+priority. Equal choices rotate daily. Preserve one rotating slot for other
+checks when the budget permits. The default remains three rechecks inside
+the 25-page extraction cap. An imported deadline can trigger a recheck
+without confirming the call. Preserve date-only uncertainty.
+
+Calling All Papers ranks distinct topic matches in titles and tags before
+deadline and proximity. One in five slots remains available for imminent
+developer calls with limited metadata. Treat owner declines for wrong
+audience or topic as negative examples during tuning. Rerun discovery tests
+and deterministic evaluations for selection changes.
+
+Discovery attributes new, updated and quarantined records to their first
+source. Inventory snapshots show owner declines per source and the share
+declined within 14 days, expressed in basis points. Only records observed
+for a full 14 days with a known first-seen time enter that calculation.
+An absent rate means the cohort is empty or the inventory was unavailable.
+Use the latest snapshot for each source when reviewing precision.
 
 ## Verify a provider safely
 

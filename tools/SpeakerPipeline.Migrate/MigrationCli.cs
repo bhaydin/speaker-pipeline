@@ -47,7 +47,7 @@ internal static class MigrationCli
                     Verdict = Counts(board.Select(o => o.SystemVerdict?.ToString())),
                     Type = Counts(board.Select(o => o.Event.EventType.ToString())),
                     Lane = Counts(board.SelectMany(o => o.Event.FocusFit.Select(l => l.ToString()).DefaultIfEmpty())),
-                    Source = Counts(board.Select(o => o.Event.DiscoveryDirectory ?? o.Event.SourceSeenOn?.ToString())),
+                    Source = Counts(board.Select(o => o.Event.DiscoverySource ?? o.Event.DiscoveryDirectory ?? o.Event.SourceSeenOn?.ToString())),
                     Format = Counts(board.Select(o => o.Event.Format?.ToString())),
                     CfpStatus = Counts(board.Select(o => o.Event.CfpStatus?.ToString())),
                 };

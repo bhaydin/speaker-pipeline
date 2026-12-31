@@ -82,12 +82,14 @@ public sealed partial class DiscoveryAgent
         }
         var decidedBy = $"{_options.AgentName}-{_options.AgentVersion}";
         var now = _timeProvider.GetUtcNow();
+        var sourceMetrics = new DiscoverySourceMetrics();
         IReadOnlyList<EventRecord>? inventory = null;
         if (_rechecks is not null && _options.MaxCfpRechecksPerRun > 0 && _options.MaxTargetsPerRun > 0)
         {
             try
             {
                 var board = await _rechecks.ReadAsync(ct);
+                sourceMetrics.ObserveBoard(board, now);
                 inventory = board.Select(OpportunityMapping.Project).ToArray();
                 // A search lead cannot stand in for an edition-bound recheck or take its extraction slot.
                 var baselinePages = candidates.Where(c => c.Page is not null && c.DiscoveredVia is null).Select(c => c.Url);
@@ -243,6 +245,7 @@ public sealed partial class DiscoveryAgent
                     if (await TryUpsertAsync(qUpsert, slug, ct) is { } saved)
                     {
                         existing[slug] = saved;
+                        sourceMetrics.RecordWrite(saved, "quarantined");
                         quarantined.Add(new DiscoveryResult(
                             slug, extracted.EventName, IsNew: true,
                             $"quarantined (confidence {extracted.Confidence} < floor {floor})"));
@@ -283,6 +286,7 @@ public sealed partial class DiscoveryAgent
             if (await TryUpsertAsync(upsert, slug, ct) is { } updated)
             {
                 existing[slug] = updated;
+                sourceMetrics.RecordWrite(updated, isNew ? "new" : "updated");
                 changed.Add(new DiscoveryResult(slug, extracted.EventName, isNew, summary));
                 _logger.LogInformation("Discovery: {Verb} {Slug} ({Summary})", isNew ? "new" : "updated", slug, summary);
             }
@@ -299,6 +303,7 @@ public sealed partial class DiscoveryAgent
             Dropped = dropped,
             ShortlistSkips = new Dictionary<string, int>(_diagnostics.ShortlistSkips, StringComparer.Ordinal),
             CandidatesBySource = bySource,
+            SourceMetrics = sourceMetrics.Metrics,
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
             UsageComplete = usageComplete,
@@ -493,6 +498,9 @@ public sealed partial class DiscoveryAgent
                 TravelBurden = extracted.TravelBurden,
                 SourceSeenOn = newDirectory ? null : source,
                 DiscoveryDirectory = newDirectory ? source.ToString() : null,
+                DiscoverySource = fromSearch ? "Search" : source.ToString(),
+                DiscoveryFirstSeenUtc = now,
+                DiscoveryListingUrl = EditionResolver.PageKey(listingUrl) ?? pageKey,
                 LastVerifiedUtc = now,
                 DiscoveredByAgent = decidedBy,
                 StatusDetail = fromSearch ? "Discovered via search" : "Discovered",

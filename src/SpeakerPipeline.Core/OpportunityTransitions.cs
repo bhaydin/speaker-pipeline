@@ -69,6 +69,8 @@ public static class OpportunityTransitions
         };
         if (request.Action is OpportunityAction.SetStatus or OpportunityAction.Submitted or OpportunityAction.Drop or OpportunityAction.Restore or OpportunityAction.FollowPipeline)
             updated = updated with { RevisitYear = null, DeclineReason = null };
+        if (current.FirstOwnerDeclinedAtUtc is null && request.Action is OpportunityAction.DeclineEdition or OpportunityAction.DeferEdition or OpportunityAction.Drop)
+            updated = updated with { FirstOwnerDeclinedAtUtc = now };
         if (request.RepeatTalkOverride is { } repeat)
             updated = updated with { RepeatTalkOverride = repeat, ScoringInputRevision = updated.ScoringInputRevision + 1 };
         if (request.Action is OpportunityAction.Feedback or OpportunityAction.RetireFeedback || request.ReasonCode is not null)

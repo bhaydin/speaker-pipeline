@@ -65,8 +65,8 @@ public sealed partial class CallingAllPapersSource(HttpClient http, IOptions<Cal
             var candidate = Map(row, cfp, start, listedEnd, now);
             if (candidate is not null) ranked.Add(candidate);
         }
-        var unique = ranked.OrderBy(x => x.Tier).ThenBy(x => x.Candidate.Extracted!.CfpDeadline)
-            .ThenBy(x => x.Candidate.Url, StringComparer.Ordinal).ThenBy(x => x.Candidate.Extracted!.EventStartDate)
+        var unique = ranked.OrderByDescending(x => x.TopicStrength).ThenBy(x => x.Candidate.Extracted!.CfpDeadline)
+            .ThenBy(x => x.Tier).ThenBy(x => x.Candidate.Url, StringComparer.Ordinal).ThenBy(x => x.Candidate.Extracted!.EventStartDate)
             .DistinctBy(x => (x.Candidate.Url, x.Candidate.Extracted!.EventStartDate)).ToArray();
         // Leave most places for fit. Use one in five to notice nearby-deadline US/online developer calls
         // the topical filter misses, especially public listings that have only a title and location.
@@ -83,7 +83,7 @@ public sealed partial class CallingAllPapersSource(HttpClient http, IOptions<Cal
         return selected;
     }
 
-    private sealed record Ranked(DiscoveryCandidate Candidate, int Tier, bool Imminent);
+    private sealed record Ranked(DiscoveryCandidate Candidate, int Tier, int TopicStrength, bool Imminent);
 
     private static Ranked? Map(JsonElement row, string cfp, DateOnly start,
         DateOnly listedEnd, DateTimeOffset now)
@@ -106,7 +106,10 @@ public sealed partial class CallingAllPapersSource(HttpClient http, IOptions<Cal
         var us = Us().IsMatch(location ?? "");
         var nearby = Midwest().IsMatch(location ?? "") || (us && StateCode().IsMatch(location!));
         var tags = Strings(row, "tags").ToArray();
-        var relevant = Topics().IsMatch(title) || tags.Any(x => Topics().IsMatch(x));
+        // Duplicate mentions or repeated tags cannot inflate the topical rank.
+        var strength = tags.Prepend(title).SelectMany(text => Topics().Matches(text).Select(match => match.Value))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var relevant = strength > 0;
         var description = Text(row, "description");
         var imminent = (us || virtualCall) && (timed ? close <= now.AddDays(14) : listedEnd <= today.AddDays(14)) &&
             (Developer().IsMatch(title) || tags.Any(x => Developer().IsMatch(x)) ||
@@ -133,7 +136,7 @@ public sealed partial class CallingAllPapersSource(HttpClient http, IOptions<Cal
             Text(rel, "cfp_uri") is { } relative && ListingPath().IsMatch(relative))
             listing = new Uri(new Uri("https://api.callingallpapers.com/"), relative).AbsoluteUri;
         var tier = nearby || virtualCall ? (relevant ? 0 : 1) : (relevant ? 2 : 3);
-        return new(DiscoveryCandidate.ForExtracted(cfp, SourceSeenOn.CallingAllPapers, extracted, listingUrl: listing), tier, imminent);
+        return new(DiscoveryCandidate.ForExtracted(cfp, SourceSeenOn.CallingAllPapers, extracted, listingUrl: listing), tier, strength, imminent);
     }
 
     private static string? Text(JsonElement obj, string key) =>

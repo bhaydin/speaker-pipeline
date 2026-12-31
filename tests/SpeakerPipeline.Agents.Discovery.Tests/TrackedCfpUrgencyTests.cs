@@ -10,13 +10,17 @@ public sealed class TrackedCfpUrgencyTests
 
     [Theory]
     [InlineData(CfpDeadlinePrecision.ZonedTime, 10080, true)]
-    [InlineData(CfpDeadlinePrecision.ZonedTime, 10081, false)]
+    [InlineData(CfpDeadlinePrecision.ZonedTime, 10081, true)]
+    [InlineData(CfpDeadlinePrecision.ZonedTime, 20160, true)]
+    [InlineData(CfpDeadlinePrecision.ZonedTime, 20161, false)]
     [InlineData(CfpDeadlinePrecision.ZonedTime, 0, false)]
     [InlineData(CfpDeadlinePrecision.DateOnly, -300, true)]
     [InlineData(CfpDeadlinePrecision.DateOnly, -301, true)]
     [InlineData(CfpDeadlinePrecision.DateOnly, -1741, false)]
     [InlineData(CfpDeadlinePrecision.DateOnly, 10100, true)]
-    [InlineData(CfpDeadlinePrecision.DateOnly, 11520, false)]
+    [InlineData(CfpDeadlinePrecision.DateOnly, 11520, true)]
+    [InlineData(CfpDeadlinePrecision.DateOnly, 20160, true)]
+    [InlineData(CfpDeadlinePrecision.DateOnly, 21600, false)]
     [InlineData(CfpDeadlinePrecision.Unknown, 60, false)]
     [InlineData(CfpDeadlinePrecision.Rolling, 60, false)]
     public void Only_published_cutoffs_inside_the_window_receive_the_reserved_slot(
@@ -39,7 +43,8 @@ public sealed class TrackedCfpUrgencyTests
         var lastChance = Row("last-chance", Now.AddMinutes(minutes), precision);
         var selected = Select([.. Routine, .. urgent, lastChance], Now);
         Assert.Equal(lastChance.Slug, selected[0].Slug);
-        Assert.Equal(2, selected.Count(t => t.Slug.StartsWith("routine-", StringComparison.Ordinal)));
+        Assert.Single(selected, t => t.Slug.StartsWith("routine-", StringComparison.Ordinal));
+        Assert.Single(selected, t => t.Slug.StartsWith("approaching-", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -48,7 +53,8 @@ public sealed class TrackedCfpUrgencyTests
         var imminent = Enumerable.Range(0, 4).Select(i => Row($"lead-{i}", Now.AddDays(6).AddMinutes(i))).ToArray();
         var runs = Enumerable.Range(0, 4).Select(day => Select([.. Routine, .. imminent], Now.AddDays(day))).ToArray();
         Assert.Equal(4, runs.Select(r => r[0].Url).Distinct().Count());
-        Assert.Equal(8, runs.SelectMany(r => r.Skip(1)).Select(t => t.Url).Distinct().Count());
+        Assert.Equal(4, runs.Select(r => r[2].Url).Distinct().Count());
+        Assert.All(runs, r => Assert.StartsWith("routine-", r[2].Slug));
         Assert.All(runs, r => Assert.Equal(3, r.Count));
     }
 
@@ -72,11 +78,38 @@ public sealed class TrackedCfpUrgencyTests
         Assert.Equal(yesterday.Slug, Select([.. Routine, yesterday], noonUtc.AddSeconds(-1))[0].Slug);
         Assert.DoesNotContain(Select([.. Routine, yesterday], noonUtc), t => t.Slug == yesterday.Slug);
 
-        // Next Saturday at 10:00 UTC is already Sunday for a UTC+14 organizer.
-        var sunday = Row("east", Now.AddDays(8), CfpDeadlinePrecision.DateOnly);
+        // The Saturday two weeks away at 10:00 UTC is already Sunday for a UTC+14 organizer.
+        var sunday = Row("east", Now.AddDays(15), CfpDeadlinePrecision.DateOnly);
         var tenUtc = Now.AddHours(5);
         Assert.Equal(sunday.Slug, Select([.. Routine, sunday], tenUtc)[0].Slug);
         Assert.DoesNotContain(Select([.. Routine, sunday], tenUtc.AddSeconds(-1)), t => t.Slug == sunday.Slug);
+    }
+
+    [Fact]
+    public void Imported_deadlines_compete_with_directory_and_organizer_rechecks_without_expanding_the_budget()
+    {
+        var imported = Row("imported", Now.AddDays(13));
+        imported = imported with { OwnerPriority = 1, Event = imported.Event with { CfpEvidence = null, CfpStatus = CfpStatus.Unknown } };
+        var directory = Row("directory", Now.AddDays(13));
+        var stale = Row("stale", Now.AddDays(10));
+        stale = stale with { Event = stale.Event with { CfpEvidence = stale.Event.CfpEvidence! with
+            { IsOrganizerSource = true, CheckedAtUtc = Now.AddDays(-8), SourceUrl = stale.Event.CfpUrl! } } };
+        var selected = Select([.. Routine, directory, imported, stale], Now);
+        Assert.Equal(3, selected.Count);
+        Assert.Equal("stale", selected[0].Slug);
+        Assert.Equal("imported", selected[1].Slug);
+        Assert.StartsWith("routine-", selected[2].Slug);
+    }
+
+    [Fact]
+    public void Last_chances_can_use_all_slots_and_a_shared_url_goes_to_the_urgent_edition()
+    {
+        var first = Row("first", Now.AddHours(1));
+        var duplicate = Row("duplicate");
+        duplicate = duplicate with { Event = duplicate.Event with { CfpUrl = first.Event.CfpUrl } };
+        var second = Row("second", Now.AddHours(3));
+        var selected = Select([.. Routine, duplicate, first, second], Now, 2);
+        Assert.Equal(["first", "second"], selected.Select(t => t.Slug).Order());
     }
 
     [Fact]
