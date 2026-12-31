@@ -196,10 +196,10 @@ test("discovery distinguishes read/write tools and rejects calls without a Site 
   const discovered = await (await rpc("server/discover")).json();
   assert.deepEqual(discovered.result.supportedVersions, ["2026-07-28"]);
   const { result } = await (await rpc("tools/list")).json();
-  assert.equal(result.tools.length, 14);
+  assert.equal(result.tools.length, 17);
   assert.equal(result.tools.find(t => t.name === "get_speaking_cadence").annotations.readOnlyHint, true);
   assert.equal(result.tools.find(t => t.name === "get_talk_evidence").annotations.readOnlyHint, true);
-  assert.deepEqual(result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ["assess_talk_readiness", "update_backlog", "add_lead_from_url", "record_submission", "register_talk", "resolve_edition_review"]);
+  assert.deepEqual(result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ["update_proposal", "assess_talk_readiness", "update_backlog", "add_lead_from_url", "record_submission", "register_talk", "resolve_edition_review"]);
   assert.equal((await rpc("tools/call", { name: "list_talks", arguments: {} }, "")).status, 401);
 });
 
@@ -487,6 +487,37 @@ test("talk registration, reconciliation and edition review use observed tokens a
   assert.equal(requests[10].url.pathname, "/v1/planning/cadence");
   assert.equal(requests[10].url.searchParams.get("offset"), "25");
   assert.equal(requests[10].url.searchParams.get("limit"), "10");
+});
+
+test("private package edits and public brief reads use separate, owner-scoped routes", async t => {
+  const { send, submit, rpc } = setup();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (uri, init) => {
+    const url = new URL(uri);
+    if (url.hostname === "login.microsoftonline.com") return Response.json({ access_token: "test-access", refresh_token: "test-refresh", expires_in: 3600 });
+    if (url.pathname.endsWith("/session")) return Response.json({ connected: true });
+    requests.push({ url, init });
+    return Response.json({ saved: true });
+  });
+  const state = new URL((await submit("/connect")).headers.get("location")).searchParams.get("state");
+  assert.equal((await send("/oauth/complete?code=test&state=" + state)).status, 303);
+  const invoke = async (name, args) => (await (await rpc("tools/call", { name, arguments: args })).json()).result;
+  const identity = { slug: "edition", packageId: "package" };
+  const draft = { candidates: [{ provisionalConcept: "A new idea" }], copy: { title: "Title", abstract: "Abstract" },
+    changeSummary: "First pass", reviewerContext: { coverage: "Visible titles" }, ownerStrategy: "private" };
+  await invoke("update_proposal", { ...identity, action: "Draft", draft });
+  await invoke("get_proposals", { ...identity, revision: 1 });
+  await invoke("update_proposal", { ...identity, action: "Feedback", revision: 1, etag: "etag", feedback: { issue: "Change focus" } });
+  assert.equal((await invoke("export_proposal_brief", { ...identity, revision: 1, scope: "Private" })).isError, true);
+  await invoke("export_proposal_brief", { ...identity, revision: 1, scope: "Reviewer" });
+  assert.equal(requests.length, 4);
+  assert.equal(requests[0].init.headers["If-None-Match"], "*");
+  assert.deepEqual(JSON.parse(requests[0].init.body).draft, draft);
+  assert.equal(requests[1].url.pathname, "/v1/planning/opportunities/edition/proposals");
+  assert.equal(requests[2].init.headers["If-Match"], "etag");
+  assert.equal(requests[3].url.pathname, "/v1/planning/opportunities/edition/proposals/brief");
+  assert.equal(requests[3].url.searchParams.get("scope"), "Reviewer");
+  assert.equal(requests[3].init.body, undefined);
 });
 
 test("disconnect during account verification prevents an old callback from linking again", async t => {

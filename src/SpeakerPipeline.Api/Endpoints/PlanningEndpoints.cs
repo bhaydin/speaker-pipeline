@@ -47,6 +47,7 @@ internal static class PlanningEndpoints
             (await talks.GetAllAsync(ct)).Select(t => new { t.Slug, t.CanonicalTitle, t.CatalogTalkId, t.Retired }));
         group.MapGet("/talks/evidence", PlanningCatalogQuery.ReadAsync);
         group.MapPlanningReadiness();
+        group.MapPlanningProposals();
         group.MapPost("/talks/register", async (PlanningTalkRequest request, HttpContext context, IPlanningTalkService service, CancellationToken ct) =>
         {
             var headers = context.Request.Headers;
@@ -85,6 +86,9 @@ internal static class PlanningEndpoints
         group.MapPost("/opportunities/{slug}/submissions", async (string slug, PlanningSubmissionRequest submission, HttpContext context, IPlanningSubmissionService service, CancellationToken ct) =>
         {
             if (!Conditional(context, submission.IdempotencyKey, out var version)) return Results.StatusCode(428);
+            if (submission.Lineage?.ProposalRevision is not null)
+                await PlanningProposals.ValidateSubmissionAsync(slug, submission,
+                    context.RequestServices.GetRequiredService<IOperationsRepository>(), ct);
             var result = await service.RecordAsync(slug, submission, version, context.User.FindFirstValue("oid")!, ct);
             return Results.Ok(new { result.Submission, result.Opportunity.ETag, result.Opportunity.Status, result.Opportunity.RecordedSubmissionStatus });
         });

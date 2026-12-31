@@ -50,6 +50,24 @@ The [six-month view](discovery-operations.md) joins completed catalog delivery
 IDs to editions in the current generation at read time. It does not rewrite
 catalog history, submissions or owner placement.
 
+### Private proposal packages
+
+The owner planning API stores each package under the Operations kind
+`planning-proposals-<edition slug hash>` with the package ID as row key.
+The head contains an ordered index of actions and the latest command.
+Superseded commands are immutable rows in `planning-proposal-history`.
+Each command records the actor, time, revision, event name and a fingerprint
+for replay. Only commands reachable from the conditionally saved head form
+part of the history. Neither kind is available on the machine operations API.
+
+Each revision carries its own candidates, copy, optional reviewer context and
+private fields. Feedback decisions and approval belong to one revision.
+An approved package reference on a confirmed submission must identify the
+same edition and exact approved copy. Public export returns only the selected
+copy and identifying metadata. The optional reviewer scope adds the explicit
+shareable context. See [ADR 0004](adr/0004-version-proposals.md) and
+[proposal workflows](planning-proposals.md).
+
 ## Ownership and provisioning
 
 Only `SpeakerPipeline.Api` accesses pipeline tables. Agents, Telegram, MCP, and
