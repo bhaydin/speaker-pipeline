@@ -15,6 +15,61 @@ The default bounds are ten queries and ten hits per query. The credentialed clie
 
 Set `Search__Enabled=false` to roll back to feeds, watchlists and tracked rechecks. Restart the local host after changing settings. For an existing Google configuration, the provider name is `GoogleProgrammableSearch` and the credentials are `Search__ApiKey` and `Search__Cx`. Omitting the provider selects that existing Google default.
 
+## Public community and organizer sources
+
+The production release settings include fourteen targeted queries: the existing
+ten Sessionize and PaperCall queries, plus four public source families.
+
+| Source family | Discovery purpose |
+| --- | --- |
+| [OC Groups](https://ocgroups.dev/) | Local and virtual community talks, demos and presentation programs. |
+| [Linux Foundation Events](https://events.linuxfoundation.org/) | Conference and program-specific calls for proposals. |
+| [CNCF](https://www.cncf.io/) | Cloud native, AI, observability and platform community speaking opportunities. |
+| [OpenTelemetry](https://opentelemetry.io/) | Practitioner presentation programs and community speaker invitations. |
+
+The additions use generic public domains and topic/intake terms, without private
+pipeline targets, contacts or owner notes. They are interleaved with the existing
+queries while preserving the original queries and their relative order. The
+release sets `Search__MaxQueriesPerRun=14` so the four additions are eligible
+instead of being silently omitted by the previous ten-query limit.
+
+The result limit remains ten per query. Tavily retains its shared five-minute
+search/page-fetch budget, and discovery retains its existing extraction budget
+and priority for watchlists and tracked rechecks. Fourteen searches can return
+up to 140 result slots before deduplication; these are candidate hits, not 140
+extractions or confirmed opportunities. Exhausted budgets can still prevent a
+source from contributing an extracted candidate in a particular run.
+
+These queries use the existing search adapter and single-page verification.
+They do not crawl directory pagination or import every group. An event listing,
+community membership page or attendee registration page does not establish an
+open CFP. Recurring communities without a qualifying intake page remain subject
+to the existing extractor and evidence requirements; this configuration change
+does not fix community-versus-meeting classification. Treat separate conference
+programs and their deadlines independently, preserve date-only cutoffs, and
+resolve conflicting organizer/portal evidence before claiming a verified opening.
+
+### Release and verification
+
+Deploy through the existing successful-CI-artifact production workflow. This
+settings change does not select a provider, supply credentials, enable search,
+clear check-only mode, change notifications or resume a paused timer. Until that
+release completes, production retains its previous configuration. If search is
+disabled, the new queries remain inactive.
+
+Validate that the settings contain fourteen unique-string query entries, preserve
+all ten previous queries, and allow all fourteen within the configured query cap.
+After release, check the normal scheduled run's configured-query count and
+attempt count without triggering an extra discovery run. A configured count of
+fourteen does not prove fourteen successful provider calls or verified coverage
+from all four new source families. Review the existing source-failure and budget
+metrics before describing the rollout as verified.
+
+Agent-eval assessment: this is a configuration and documentation change. It does
+not change extraction prompts, parsing, reconciliation or scoring decisions, so
+no new decision-branch golden is required. Existing unit and deterministic eval
+suites remain blocking CI checks.
+
 ## Verify a provider safely
 
 The operator controls these Functions settings across releases. Use a managed identity and a Key Vault reference for `Search__TavilyApiKey`. Keep the key out of packages, workflow inputs, logs and source control. Check that the reference resolves and that every configured query is independently authored and generic before enabling search.
