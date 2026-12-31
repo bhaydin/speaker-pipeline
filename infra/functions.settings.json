@@ -1,36 +1,35 @@
 {
   "_comment": "Non-sensitive application settings, applied additively by the production release workflow. The operator owns identities, Key Vault references, search provider and switches, maintenance, timers and notification enablement.",
-
   "ScoringAgent__Provider": "foundry",
   "ScoringAgent__ModelName": "gpt-5-mini",
-
   "Discovery__Provider": "foundry",
   "Discovery__ModelName": "gpt-5-nano",
-
   "ConfsTech__Enabled": "true",
   "ConfsTech__IncludeNextYear": "true",
   "ConfsTech__UsOnly": "false",
   "ConfsTech__Topics__0": "dotnet",
   "ConfsTech__Topics__1": "data",
   "ConfsTech__Topics__2": "devops",
-
   "CallingAllPapers__Enabled": "true",
   "SessionizeGroups__Enabled": "true",
-
   "Search__Endpoint": "https://www.googleapis.com/customsearch/v1",
   "Search__MaxResultsPerQuery": "10",
-  "Search__MaxQueriesPerRun": "10",
+  "Search__MaxQueriesPerRun": "14",
   "Search__MinCandidateConfidence": "0.65",
   "Search__RespectRobots": "true",
   "Search__DateRestrict": "m2",
   "Search__Queries__0": "site:sessionize.com \"Call for Speakers\" \"Azure\"",
-  "Search__Queries__1": "site:sessionize.com \"Call for Speakers\" \"Microsoft 365\"",
-  "Search__Queries__2": "site:sessionize.com \"Call for Speakers\" \"Copilot\"",
-  "Search__Queries__3": "site:sessionize.com \"Call for Speakers\" \"Microsoft Fabric\"",
-  "Search__Queries__4": "site:sessionize.com \"Global Azure\"",
-  "Search__Queries__5": "site:sessionize.com \"Agent\" \"Call for Speakers\"",
-  "Search__Queries__6": "site:sessionize.com \"AI\" \"Call for Speakers\" \"United States\"",
-  "Search__Queries__7": "site:sessionize.com inurl:cfs \"Microsoft\"",
-  "Search__Queries__8": "site:sessionize.com inurl:cfs \"AI\"",
-  "Search__Queries__9": "site:papercall.io \"Azure\" OR \"AI\" OR \"Copilot\""
+  "Search__Queries__1": "site:ocgroups.dev speakers OR talks OR demos OR presentations",
+  "Search__Queries__2": "site:sessionize.com \"Call for Speakers\" \"Microsoft 365\"",
+  "Search__Queries__3": "site:events.linuxfoundation.org CFP OR \"call for proposals\" OR \"submit a talk\"",
+  "Search__Queries__4": "site:sessionize.com \"Call for Speakers\" \"Copilot\"",
+  "Search__Queries__5": "site:cncf.io \"call for speakers\" OR \"call for proposals\" OR \"present your\" OR \"share experiences\"",
+  "Search__Queries__6": "site:sessionize.com \"Call for Speakers\" \"Microsoft Fabric\"",
+  "Search__Queries__7": "site:opentelemetry.io speakers OR presentations OR \"share your\" OR stories",
+  "Search__Queries__8": "site:sessionize.com \"Global Azure\"",
+  "Search__Queries__9": "site:sessionize.com \"Agent\" \"Call for Speakers\"",
+  "Search__Queries__10": "site:sessionize.com \"AI\" \"Call for Speakers\" \"United States\"",
+  "Search__Queries__11": "site:sessionize.com inurl:cfs \"Microsoft\"",
+  "Search__Queries__12": "site:sessionize.com inurl:cfs \"AI\"",
+  "Search__Queries__13": "site:papercall.io \"Azure\" OR \"AI\" OR \"Copilot\""
 }
