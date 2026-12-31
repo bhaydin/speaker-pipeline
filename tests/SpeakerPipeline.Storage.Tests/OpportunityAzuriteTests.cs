@@ -9,6 +9,30 @@ namespace SpeakerPipeline.Storage.Tests;
 public sealed class OpportunityAzuriteTests
 {
     [MaintenanceAzuriteFact]
+    public async Task Overlapping_scoring_runs_commit_one_verdict_for_identical_inputs()
+    {
+        var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));
+        await table.CreateAsync();
+        try
+        {
+            var repository = new OpportunityRepository(table, TimeProvider.System);
+            var row = await repository.UpsertFactsAsync(Event());
+            var score = Score(row);
+            var first = score with { Decision = score.Decision with { InputFingerprint = "same", InputRevision = "1" } };
+            var other = first with { IdempotencyKey = "other-pass", Decision = first.Decision with { Recommendation = Recommendation.Monitor } };
+            var results = await Task.WhenAll(repository.ApplyDecisionAsync(first), repository.ApplyDecisionAsync(other));
+            Assert.Equal(results[0].LatestDecisionId, results[1].LatestDecisionId);
+            Assert.Single(await repository.GetHistoryAsync(row.Slug), e => e.Kind == "Verdict");
+            var next = await repository.ApplyDecisionAsync(first with { ExpectedETag = results[0].ETag, IdempotencyKey = "calendar",
+                Decision = first.Decision with { InputFingerprint = "changed" } });
+            foreach (var command in new[] { first, other })
+                Assert.Equal(results[0].ETag, (await repository.ApplyDecisionAsync(command)).ETag);
+            Assert.Equal(next.ETag, (await repository.GetAsync(row.Slug))!.ETag);
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
+    [MaintenanceAzuriteFact]
     public async Task Owner_plans_replay_once_and_survive_evidence_refresh_and_rescoring()
     {
         var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));

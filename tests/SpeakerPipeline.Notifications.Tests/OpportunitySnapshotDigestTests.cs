@@ -35,6 +35,8 @@ public sealed class OpportunitySnapshotDigestTests
         Assert.DoesNotContain("Legacy general rationale.", item.Detail);
         Assert.Equal(1, item.Detail.Split("CFP opened with a suitable track.").Length - 1);
         Assert.Contains("Verdict changed: Monitor → SubmitNow.", item.Detail);
+        var cached = OpportunitySnapshotDigest.Build([opportunity], new Dictionary<string, OpportunityVerdictChange>(), Now.AddDays(1));
+        Assert.Equal(notice.DeliveryKey, cached.DeliveryKey);
     }
 
     [Fact]

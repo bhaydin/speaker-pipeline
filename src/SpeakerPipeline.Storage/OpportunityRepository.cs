@@ -131,6 +131,25 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
             var decision = request.Decision;
             var now = clock.GetUtcNow();
             OpportunityDecisionPolicy.Validate(current, request, now, catalog);
+            // Concurrent daily, weekly and manual passes may all have prepared the same input.
+            // An ETag race retries this check against the winner before appending history.
+            if (!string.IsNullOrEmpty(decision.InputFingerprint) && DeadlineCoverage.IsCurrent(current)
+                && current.LatestDecision?.InputFingerprint == decision.InputFingerprint)
+            {
+                // Bind the losing command too. A late retry must not overwrite a later calendar decision.
+                var receipt = new TableEntity(slug, "command-" + Hash(request.IdempotencyKey))
+                {
+                    ["Kind"] = "Command", ["Fingerprint"] = fingerprint,
+                };
+                WritePayload(receipt, "Result", JsonSerializer.Serialize(current, Json));
+                try { await client.AddEntityAsync(receipt, ct); }
+                catch (RequestFailedException ex) when (ex.Status == 409)
+                {
+                    return await ReplayAsync(slug, request.IdempotencyKey, fingerprint, ct)
+                        ?? throw new OpportunityConflictException("Concurrent scoring receipt unavailable.");
+                }
+                return current;
+            }
             var id = HistoryId(now, request.IdempotencyKey);
             var updated = current with
             {

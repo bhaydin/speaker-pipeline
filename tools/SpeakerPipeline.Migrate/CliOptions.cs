@@ -3,7 +3,8 @@ namespace SpeakerPipeline.Migrate;
 internal sealed record CliOptions(string Command, Uri Api, string? Source, string? Snapshot, string? Output, string? Scope, bool Apply,
     DateTimeOffset? At = null, int? PrepWindowDays = null, int? PrepThreshold = null, string? RepairsOutput = null, string? Decisions = null, string? Subscription = null)
 {
-    public const string Usage = "Commands: samples, import, export, preview, review, review-scoring, apply, restore, restore-snapshot, migrate-opportunities, recompute. Required: --api <absolute URL>. " +
+    public const string Usage = "Commands: gap-report, samples, import, export, preview, review, review-scoring, apply, restore, restore-snapshot, migrate-opportunities, recompute. Required: --api <absolute URL>. " +
+        "gap-report [--output <private details.json>] uses ordinary read access. " +
         "Remote API: --scope <API scope> [--subscription <hosting subscription GUID>] (Azure CLI login). samples/import: --source <directory> [--apply]. " +
         "export: --output <private snapshot.json>. preview: --source <snapshot.json> --output <private manifest.json>. " +
         "review: --source <reviewed-decisions.json> --snapshot <snapshot.json> --output <private manifest.json>. " +
@@ -18,7 +19,7 @@ internal sealed record CliOptions(string Command, Uri Api, string? Source, strin
 
     public static CliOptions Parse(string[] args)
     {
-        if (args.Length == 0 || args[0] is not ("samples" or "import" or "export" or "preview" or "review" or "review-scoring" or "apply" or "restore" or "restore-snapshot" or "migrate-opportunities" or "recompute" or "inventory-preview" or "inventory-apply" or "inventory-restore"))
+        if (args.Length == 0 || args[0] is not ("gap-report" or "samples" or "import" or "export" or "preview" or "review" or "review-scoring" or "apply" or "restore" or "restore-snapshot" or "migrate-opportunities" or "recompute" or "inventory-preview" or "inventory-apply" or "inventory-restore"))
             throw new ArgumentException(Usage);
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var apply = false;
@@ -46,7 +47,7 @@ internal sealed record CliOptions(string Command, Uri Api, string? Source, strin
             throw new ArgumentException("Remote APIs require HTTPS and an explicit --scope; use az login for credentials.");
         if (args[0] == "samples" && !api.IsLoopback)
             throw new ArgumentException("The samples command is restricted to a loopback API.");
-        var source = args[0] == "export" ? null : Required("--source");
+        var source = args[0] is "export" or "gap-report" ? null : Required("--source");
         var snapshot = args[0] is "apply" or "restore" or "recompute" or "review" or "review-scoring" or "inventory-apply" or "inventory-restore" ? Required("--snapshot")
             : args[0] == "inventory-preview" ? values.GetValueOrDefault("--snapshot") : null;
         var output = args[0] is "export" or "preview" or "apply" or "restore" or "restore-snapshot" or "migrate-opportunities" or "recompute" or "review" or "review-scoring" or "inventory-preview" or "inventory-apply" or "inventory-restore" ? Required("--output") : null;
@@ -54,6 +55,7 @@ internal sealed record CliOptions(string Command, Uri Api, string? Source, strin
         var allowed = new HashSet<string> { "--api", "--scope", "--subscription" };
         if (source is not null) allowed.Add("--source");
         if (snapshot is not null) allowed.Add("--snapshot");
+        if (args[0] == "gap-report" && values.ContainsKey("--output")) output = Required("--output");
         if (output is not null) allowed.Add("--output");
         DateTimeOffset? at = null;
         int? window = null;

@@ -12,11 +12,31 @@ namespace SpeakerPipeline.Hosting.Functions.Functions;
 internal static class ScoringNotification
 {
     public static async Task SendSnapshotAsync(INotifier notifier, IReadOnlyList<OpportunityRecord> snapshot,
-        IReadOnlyList<ScoredVerdict> decisions, DateTimeOffset now, CancellationToken ct)
+        IReadOnlyList<ScoredVerdict> decisions, DateTimeOffset now, CancellationToken ct, bool daily = false)
     {
         var changes = decisions.Where(d => d.Change == VerdictChange.Changed).ToDictionary(d => d.Decision.EventSlug,
             d => new OpportunityVerdictChange(d.PriorCategory, d.Decision.Recommendation, d.Decision.ChangeReason));
-        await notifier.NotifyAsync(OpportunitySnapshotDigest.Build(snapshot, changes, now), ct);
+        if (!daily)
+        {
+            await notifier.NotifyAsync(OpportunitySnapshotDigest.Build(snapshot, changes, now), ct);
+            return;
+        }
+
+        var fresh = decisions.Where(d => d.Change is VerdictChange.New or VerdictChange.Changed
+            && d.Decision.Recommendation is Recommendation.SubmitNow or Recommendation.Outreach)
+            .ToDictionary(d => d.Decision.EventSlug);
+        foreach (var item in snapshot)
+        {
+            if (!fresh.TryGetValue(item.Slug, out var scored)
+                || OpportunityNotificationPolicy.SnapshotVerdict(item, now) != scored.Decision.Recommendation
+                || item.LatestDecision?.InputFingerprint != scored.Decision.InputFingerprint) continue;
+            var notice = OpportunitySnapshotDigest.Build([item], changes, now);
+            await notifier.NotifyAsync(notice with
+            {
+                Subject = $"New opportunity recommendation — {scored.Decision.Recommendation}",
+                DeliveryKey = "daily-score-" + OperationState.Key($"{item.Slug}/{item.LatestDecisionId ?? scored.Decision.InputFingerprint}"),
+            }, ct);
+        }
     }
 
     public static async Task SendAsync(INotifier notifier, IReadOnlyList<ScoredVerdict> verdicts, CancellationToken ct)

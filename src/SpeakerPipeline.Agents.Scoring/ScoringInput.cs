@@ -27,8 +27,7 @@ internal sealed record ScoringInput(string Prompt, IReadOnlyList<CatalogTalk> Ta
         if (prompt.Length + ScoringRubric.SystemPrompt.Length > characterLimit) throw new ScoringBudgetException();
 
         var eventRevision = Hash(ScoringRubric.BuildUserPrompt(ev, [], PipelineContext.Empty) + ScoringRubric.DeadlineBand(ev.CfpDeadline, context.AsOfUtc));
-        var calendarRevision = Hash(ScoringRubric.BuildContextBlock(ev, context) +
-            (context.NewTopicPrepsThisMonth + context.NewTopicPrepsNextMonth > 0 ? context.AsOfUtc.ToString("yyyy-MM") : ""));
+        var calendarRevision = Hash(ScoringRubric.BuildContextBlock(ev, context));
         var catalogRevision = Hash(catalog is null ? JsonSerializer.Serialize(legacyTalks.Where(t => !t.Retired).OrderBy(t => t.Slug)) :
             CatalogScoringContext.Build(ev, catalog, selected, [], options));
         var feedbackRevision = Hash(JsonSerializer.Serialize(examples.Select(f => new

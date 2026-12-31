@@ -35,6 +35,35 @@ internal static class MigrationCli
                     throw new ArgumentException("Repairs output must be a new private file distinct from the report.");
             }
             using var http = new HttpClient(testHandler ?? CreateHandler(options)) { BaseAddress = options.Api, Timeout = TimeSpan.FromMinutes(10) };
+            if (options.Command == "gap-report")
+            {
+                var board = await new OpportunityApiClient(http).GetOpportunitiesAsync();
+                var now = DateTimeOffset.UtcNow;
+                var coverage = DeadlineCoverage.Measure(board, now);
+                var summary = new
+                {
+                    AsOfUtc = now, Total = board.Count, Coverage = coverage, NextRun = DeadlineCoverage.NextRun(now),
+                    Status = Counts(board.Select(o => o.Status.ToString())),
+                    Verdict = Counts(board.Select(o => o.SystemVerdict?.ToString())),
+                    Type = Counts(board.Select(o => o.Event.EventType.ToString())),
+                    Lane = Counts(board.SelectMany(o => o.Event.FocusFit.Select(l => l.ToString()).DefaultIfEmpty())),
+                    Source = Counts(board.Select(o => o.Event.DiscoveryDirectory ?? o.Event.SourceSeenOn?.ToString())),
+                    Format = Counts(board.Select(o => o.Event.Format?.ToString())),
+                    CfpStatus = Counts(board.Select(o => o.Event.CfpStatus?.ToString())),
+                };
+                if (options.Output is not null)
+                    PrivateFiles.WriteNew(options.Output, new { Summary = summary, Records = board.Select(o => new
+                    {
+                        o.Slug, o.Event.CfpDeadline, Eligible = DeadlineCoverage.IsEligible(o),
+                        Current = DeadlineCoverage.IsCurrent(o), FreshEvidence = DeadlineCoverage.FreshEvidence(o.Event, now),
+                    }) });
+                await output.WriteLineAsync(JsonSerializer.Serialize(summary, PrivateFiles.Json));
+                return 0;
+
+                static Dictionary<string, int> Counts(IEnumerable<string?> values) => values
+                    .GroupBy(v => string.IsNullOrWhiteSpace(v) ? "Unknown" : v, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.Count());
+            }
             if (options.Command.StartsWith("inventory-", StringComparison.Ordinal))
                 return await RunInventoryAsync(options, http, output);
             if (options.Command == "recompute")
@@ -213,7 +242,7 @@ internal static class MigrationCli
         var credentialOptions = new AzureCliCredentialOptions();
         if (options.Subscription is { } subscription) credentialOptions.Subscription = subscription;
         return new OperatorTokenHandler(options.Scope is null ? null : new AzureCliCredential(credentialOptions), options.Scope,
-            maintenance: options.Command is not ("samples" or "import" or "inventory-preview")) { InnerHandler = transport };
+            maintenance: options.Command is not ("gap-report" or "samples" or "import" or "inventory-preview")) { InnerHandler = transport };
     }
 
     private static async Task<int> RunInventoryAsync(CliOptions options, HttpClient http, TextWriter output)

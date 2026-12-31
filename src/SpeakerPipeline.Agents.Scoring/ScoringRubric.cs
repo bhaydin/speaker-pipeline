@@ -177,7 +177,6 @@ public static class ScoringRubric
     internal static string BuildContextBlock(EventRecord eventRecord, PipelineContext context)
     {
         var anchor = eventRecord.EventDateStart ?? eventRecord.CfpDeadline;
-        var prepLine = $"{context.NewTopicPrepsThisMonth} this month, {context.NewTopicPrepsNextMonth} next";
         var conflicts = ConflictsLine(eventRecord);
 
         if (anchor is not { } a)
@@ -190,7 +189,6 @@ public static class ScoringRubric
             {
                 undated.Add($"  Known conflicts:  {conflicts}");
             }
-            undated.Add($"  NewTopic preps in flight: {prepLine}");
             return string.Join("\n", undated);
         }
 
@@ -221,7 +219,16 @@ public static class ScoringRubric
         }
         lines.Add($"  Committed within ±8wk:  {committedLine}");
         lines.Add($"  Blackouts within ±4wk:  {blackoutLine}");
-        lines.Add($"  NewTopic preps in flight: {prepLine}");
+        // Absolute months keep the same evidence stable when next month becomes this month.
+        if (context.AsOfUtc != default)
+        {
+            var monthsAhead = (a.Year - context.AsOfUtc.Year) * 12 + a.Month - context.AsOfUtc.Month;
+            if (monthsAhead is 0 or 1)
+            {
+                var count = monthsAhead == 0 ? context.NewTopicPrepsThisMonth : context.NewTopicPrepsNextMonth;
+                if (count > 0) lines.Add($"  NewTopic preps in flight: {count} in {a:yyyy-MM}");
+            }
+        }
         return string.Join("\n", lines);
     }
 

@@ -100,7 +100,8 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
                 }])] }, ct);
             }
             var changes = result.Updates.Count + result.ConflictChanges.Count;
-            await reporter.CompleteAsync(run, result.Considered, changes, result.Issues ?? [], ct: ct);
+            await reporter.CompleteAsync(run, result.Considered, changes, result.Issues ?? [], ct: ct,
+                metrics: pipeline.Value.OpportunitiesEnabled ? DeadlineCoverage.Measure(current.Values, now).Metrics() : null);
             bool Visible(string slug) => !current.TryGetValue(slug, out var opportunity)
                 || (!opportunity.DoNotResurface && !opportunity.IsSnoozed(time.GetUtcNow()));
             var updates = result.Updates.Where(u => Visible(u.EventSlug)).ToArray();
@@ -120,26 +121,38 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
         }
     }
 
-    public async Task<IReadOnlyList<ScoredVerdict>> ScoringAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<ScoredVerdict>> ScoringAsync(CancellationToken ct, bool daily = false)
     {
         var run = await reporter.StartAsync("scoring", ct);
         try
         {
-            var report = await scoring.RunWithReportAsync(ct);
-            await reporter.CompleteAsync(run, report.CandidatesConsidered, report.Decisions.Count,
-                report.Errors.Select(e => new RunIssue(e.Code, "scoring")).ToArray(), ct: ct,
-                metrics: new Dictionary<string, long>
-                {
-                    ["input tokens"] = report.InputTokens, ["completion tokens"] = report.CompletionTokens,
-                    ["budgeted input tokens"] = report.BudgetedInputTokens, ["budgeted completion tokens"] = report.BudgetedCompletionTokens,
-                    ["usage incomplete"] = report.BudgetedInputTokens != report.InputTokens || report.BudgetedCompletionTokens != report.CompletionTokens ? 1 : 0,
-                    ["cached candidates"] = report.CachedCandidates, ["deferred candidates"] = report.DeferredCandidates,
-                }, modelDeployment: scoringOptions.Value.ModelName);
+            var report = await scoring.RunWithReportAsync(ct, daily);
             var snapshot = pipeline.Value.OpportunitiesEnabled ? await opportunities.GetOpportunitiesAsync(ct)
                 : (await api.GetEventsAsync(ct: ct)).Select(e => new OpportunityRecord
                 { Event = e, UserStatus = OpportunityMapping.FromLegacy(e.Category), DoNotResurface = e.DoNotResurface,
                     LatestDecision = report.Decisions.FirstOrDefault(d => d.Decision.EventSlug == e.Slug)?.Decision }).ToArray();
-            await ScoringNotification.SendSnapshotAsync(notifier, snapshot, report.Decisions, time.GetUtcNow(), ct);
+            var now = time.GetUtcNow();
+            var metrics = new Dictionary<string, long>
+            {
+                ["daily scoring"] = daily ? 1 : 0,
+                ["input tokens"] = report.InputTokens, ["completion tokens"] = report.CompletionTokens,
+                ["budgeted input tokens"] = report.BudgetedInputTokens, ["budgeted completion tokens"] = report.BudgetedCompletionTokens,
+                ["usage incomplete"] = report.BudgetedInputTokens != report.InputTokens || report.BudgetedCompletionTokens != report.CompletionTokens ? 1 : 0,
+                ["cached candidates"] = report.CachedCandidates, ["deferred candidates"] = report.DeferredCandidates,
+                ["deferred urgent"] = report.DeferredUrgent, ["deferred other"] = report.DeferredOther,
+                ["deferred inactive"] = report.DeferredInactive,
+            };
+            var issues = report.Errors.Select(e => new RunIssue(e.Code, "scoring")).ToList();
+            if (pipeline.Value.OpportunitiesEnabled)
+            {
+                var coverage = DeadlineCoverage.Measure(snapshot, now);
+                foreach (var metric in coverage.Metrics()) metrics.Add(metric.Key, metric.Value);
+                if (coverage.BeforeNextRun > 0)
+                    issues.Add(new RunIssue("deadline_before_next_run", "scoring", coverage.BeforeNextRun));
+            }
+            await reporter.CompleteAsync(run, report.CandidatesConsidered, report.Decisions.Count,
+                issues, ct: ct, metrics: metrics, modelDeployment: scoringOptions.Value.ModelName);
+            await ScoringNotification.SendSnapshotAsync(notifier, snapshot, report.Decisions, now, ct, daily);
             return report.Decisions;
         }
         catch

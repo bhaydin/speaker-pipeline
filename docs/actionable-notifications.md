@@ -4,6 +4,20 @@ The Functions host uses the API for operational records, delivery receipts, call
 
 ## Runtime behavior
 
+At 06:00 UTC every day the scorer checks open deadlines within 60 days
+first, then new eligible records. Monday is a full run with the weekly
+snapshot. Other days send only new or changed actionable recommendations.
+The run records separate deferrals by tier and retain token reservations.
+Weekly health starts with the latest count of eligible deadlines within
+14 days, missing decisions at the current input revision, missing organizer
+evidence checked within seven days and decisions needed before the next run.
+The scoring run raises an incident for deadlines at risk.
+
+Use `dotnet run --project tools/SpeakerPipeline.Migrate -- gap-report --api http://localhost:5000`
+for a read-only aggregate report against a local API. Remote reads require
+HTTPS and an ordinary API scope. Only an explicit `--output` path outside
+the checkout writes private per-record details.
+
 - Healthy discovery and tracker runs with no changes send no digest, including manual HTTP runs. The HTTP response still reports the result. `Notifications:SuppressEmptyScheduledRuns` is retained only for configuration compatibility and is ignored.
 - Source failures, unexpected empty configured sources, all-zero discovery candidates, scoring failures, and run failures produce an incident notification. The incident identity uses agent, status, and stable source/error codes. An unchanged incident is suppressed, and a subsequent healthy run reports recovery. A missing future-year conference feed is expected; a failed current feed is not.
 - Scoring sends the full current actionable snapshot: SubmitNow, then Outreach, each sorted by CFP deadline with unknown deadlines last. Monitor is a count. Names link only to HTTP(S) CFP/event URLs. Items include CFP close date and days remaining, a flag within 14 days, event dates, location/virtual status, matched talks, and rationale. A changed verdict appears inline once for that scoring run. A snapshot has a Chicago ISO-week and content identity, so the same snapshot can be sent again in a later week.
