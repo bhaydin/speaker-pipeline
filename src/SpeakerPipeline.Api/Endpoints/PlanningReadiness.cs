@@ -77,11 +77,16 @@ internal static class PlanningReadiness
         var delivery = deliveryId is null ? null : snapshot.Deliveries.FirstOrDefault(d => d.TalkId == scope.TalkId &&
             d.DeliveryId == deliveryId && d.Status == "completed" && !d.NeedsReview);
         if (deliveryId is not null && delivery is null) return (true, null);
+        if (snapshot.Issues.Any(issue =>
+            version.Source.Path != talk.Source.Path && issue.SourcePath == version.Source.Path ||
+            delivery is not null && (issue.SourcePath == delivery.Source.Path || issue.SourcePath == delivery.DeliveryId)))
+            return (true, null);
         // Public URLs embed the repository head, which changes even when the assessed slides do not.
         var artifacts = PlanningCatalogQuery.LinkedArtifacts(snapshot, deliveryId is null ? [] : [deliveryId])
             .Select(a => new { a.RepositoryPath, a.ContentHash }).Distinct();
         return (true, Key(new { talk = talk.Source.ContentHash, talk.MaterialHash, version = version.Source.ContentHash,
-            delivery = delivery?.Source.ContentHash, delivery?.ArtifactUrl, artifacts }));
+            delivery = delivery?.Source.ContentHash, delivery?.ArtifactUrl, delivery?.Date, delivery?.DatePrecision,
+            delivery?.City, delivery?.EventSeriesId, artifacts }));
     }
 
     private static async Task<IResult> SaveAsync(ReadinessCommand request, HttpContext context, ICatalogRepository catalog,

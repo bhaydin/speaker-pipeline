@@ -119,9 +119,12 @@ public sealed class PlanningSubmissionTests
             await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, outcome with { Lineage = second.Lineage }, savedSecond.Opportunity.ETag, "owner"));
             var accepted = await service.RecordAsync(edition.Slug, outcome, savedSecond.Opportunity.ETag, "owner");
             Assert.Equal(lineage, accepted.Submission.Lineage);
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => records.UpsertAsync(saved.Submission with { Notes = "Stale reminder" }));
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => records.UpsertAsync(accepted.Submission with { ETag = null, Notes = "Blind edit" }));
             await Assert.ThrowsAsync<OpportunityConflictException>(() => records.UpsertAsync(accepted.Submission with { AbstractUsed = "Altered" }));
             await records.UpsertAsync(accepted.Submission with { Lineage = null, Notes = "Legacy reminder" });
             Assert.Equal(lineage, (await records.GetAsync(edition.Slug, "a"))!.Lineage);
+            Assert.Equal(SubmissionStatus.Accepted, (await records.GetAsync(edition.Slug, "a"))!.Status);
             Assert.Equal(SubmissionStatus.Submitted, (await records.GetAsync(edition.Slug, "b"))!.Status);
         }
         finally { await Task.WhenAll(submissions.DeleteAsync(), opportunities.DeleteAsync(), talkTable.DeleteAsync(), catalogTable.DeleteAsync()); }
