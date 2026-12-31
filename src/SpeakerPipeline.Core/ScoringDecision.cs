@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SpeakerPipeline.Core;
 
 /// <summary>
@@ -14,6 +16,10 @@ public sealed record ScoringDecision
     public required int ConfidenceScore { get; init; }
 
     public string? RecommendedTalkSlug { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Lane? SuggestedLane { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Audience { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool InferredLane { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool InferredAudience { get; init; }
     public string? InputRevision { get; init; }
     /// <summary>Hash of the substantive inputs actually supplied to the scorer. Unchanged inputs reuse the prior decision.</summary>
     public string? InputFingerprint { get; init; }
@@ -41,6 +47,26 @@ public sealed record ScoringDecision
     public long? ReasoningTokens { get; init; }
     public DateTimeOffset DecidedAtUtc { get; init; } = DateTimeOffset.UtcNow;
     public string? DecidedByAgent { get; init; }
+
+    // A prior model classification is output, not independent evidence for the next score.
+    // Preserve any owner or source correction that differs from the saved suggestion.
+    public EventRecord SourceClassification(EventRecord ev) => ev with
+    {
+        FocusFit = InferredLane && ev.FocusFit is [var lane] && lane == SuggestedLane ? [] : ev.FocusFit,
+        Audience = InferredAudience && ev.Audience == Audience ? null : ev.Audience,
+    };
+
+    public EventRecord ApplyClassification(EventRecord ev, ScoringDecision? prior)
+    {
+        var source = prior?.SourceClassification(ev) ?? ev;
+        return ev with
+        {
+            FocusFit = source.FocusFit.All(l => l == Lane.Unclassified) && SuggestedLane is { } lane && Enum.IsDefined(lane)
+                ? [lane] : ev.FocusFit,
+            Audience = string.IsNullOrWhiteSpace(source.Audience) && !string.IsNullOrWhiteSpace(Audience)
+                ? Audience : ev.Audience,
+        };
+    }
 
     public static void ValidateScore(int score, string fieldName)
     {

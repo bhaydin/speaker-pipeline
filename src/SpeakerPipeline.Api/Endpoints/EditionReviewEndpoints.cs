@@ -74,7 +74,10 @@ internal static class EditionReviewEndpoints
                     var ev = prior?.Event ?? new EventRecord { Slug = slug, Name = review.Name, Category = EventCategory.Monitor,
                         Priority = Priority.Low, EventType = facts.EventType, EventDateStart = review.Start,
                         EventDateEnd = review.End, EventUrl = facts.EventUrl, Location = facts.Location,
-                        DiscoverySource = review.Source, DiscoveryFirstSeenUtc = review.FirstSeenUtc, DiscoveryListingUrl = review.Url };
+                        Kind = facts.Kind, Route = facts.Route, ReviewBy = facts.ReviewBy, ReviewCadenceDays = facts.ReviewCadenceDays,
+                        CfpUrl = facts.CfpUrl, CfpDeadline = facts.CfpDeadline, Format = facts.Format, SourceSeenOn = facts.SourceSeenOn,
+                        DiscoverySource = facts.DiscoverySource ?? review.Source, DiscoveryDirectory = facts.DiscoveryDirectory,
+                        DiscoveryFirstSeenUtc = review.FirstSeenUtc, DiscoveryListingUrl = facts.DiscoveryListingUrl ?? review.Url };
                     if (facts.CfpEvidence is { IsOrganizerSource: true } evidence &&
                         (ev.CfpEvidence is null || evidence.CheckedAtUtc >= ev.CfpEvidence.CheckedAtUtc))
                         ev = ev with { CfpEvidence = evidence, CfpUrl = evidence.SourceUrl, CfpStatus = evidence.Status,

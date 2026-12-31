@@ -22,7 +22,7 @@ public sealed class PriorCall
     public DateTimeOffset ClosedUtc { get; set; }
 }
 
-internal sealed record SeriesForecast(string Id, EventRecord Prior, int Year, DateTimeOffset Opens,
+internal sealed partial record SeriesForecast(string Id, EventRecord Prior, int Year, DateTimeOffset Opens,
     DateTimeOffset Closes, string? OrganizerUrl, string? PlatformUrl)
 {
     public bool Recorded(IEnumerable<EventRecord> records) => records.Any(row =>
@@ -33,6 +33,28 @@ internal sealed record SeriesForecast(string Id, EventRecord Prior, int Year, Da
 
     public IEnumerable<string> Pages() =>
         new[] { PlatformUrl, OrganizerUrl }.OfType<string>().Distinct(StringComparer.Ordinal);
+
+    public bool HasUnambiguousCall(string content, CfpEvidenceRecord evidence)
+    {
+        // Extraction flattens page sections. A title from a teaser and a quote from an
+        // archive cannot be attributed to the same edition just because both are present.
+        var target = Year.ToString(CultureInfo.InvariantCulture);
+        var quote = evidence.DeadlineText;
+        var cutoff = evidence.Deadline;
+        foreach (Match year in EditionToken().Matches(content))
+        {
+            if (year.Value == target) continue;
+            // Calls for early-year events can close the year before the event itself.
+            if (cutoff is null || cutoff.Value.Year != Year - 1 || string.IsNullOrEmpty(quote) ||
+                year.Value != cutoff.Value.Year.ToString(CultureInfo.InvariantCulture)) return false;
+            var start = content.IndexOf(quote, StringComparison.OrdinalIgnoreCase);
+            if (start < 0 || year.Index < start || year.Index >= start + quote.Length) return false;
+        }
+        return true;
+    }
+
+    [GeneratedRegex(@"(?<!\d)(?:19|20)\d{2}(?!\d)")]
+    private static partial Regex EditionToken();
 
     public bool IdentifiedOnPage(ExtractedEvent extracted, string content)
     {
@@ -63,10 +85,10 @@ internal static partial class SeriesCalendar
         var catalog = deliveries.Where(d => !d.NeedsReview && !string.IsNullOrWhiteSpace(d.EventSeriesId))
             .OrderByDescending(d => d.Date).DistinctBy(d => d.EventSeriesId).ToArray();
 
-        foreach (var item in board)
+        foreach (var item in board.OrderByDescending(o => EditionResolver.EditionYear(o.Event)))
         {
             var row = item.Event;
-            if (item.DoNotResurface || item.IsSnoozed(now) || row.CfpEvidence?.SeriesSchedule is not null ||
+            if (row.IsStanding || item.DoNotResurface || item.IsSnoozed(now) || row.CfpEvidence?.SeriesSchedule is not null ||
                 EditionResolver.EditionYear(row) is not { } previousYear) continue;
             var delivery = catalog.FirstOrDefault(d => d.EventSeriesId == row.Slug ||
                 EditionResolver.SameSeries(row, row with { Name = d.EventName, EditionNameAliases = null }));
@@ -108,7 +130,8 @@ internal static partial class SeriesCalendar
             var organizer = EditionResolver.PageKey(configured?.OrganizerUrl ?? row.EventUrl ?? delivery?.EventUrl);
             var platform = PlatformPage(configured?.CfpUrlPattern, row.CfpUrl, previousYear, year);
             var forecast = new SeriesForecast(id, row, year, opening, closing, organizer, platform);
-            if ((platform is not null || organizer is not null) && !forecast.Recorded(events))
+            if ((platform is not null || organizer is not null) && !forecast.Recorded(events) &&
+                !forecasts.Values.Any(other => other.Year == year && EditionResolver.SameSeries(other.Prior, row)))
                 forecasts.TryAdd(id, forecast);
         }
     }

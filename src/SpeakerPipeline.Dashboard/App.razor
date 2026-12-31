@@ -64,6 +64,7 @@
                 var revisits = OpportunityRevisits.Find(opportunities, renderTime);
                 var closing = BoardLayout.ClosingSoon(opportunities, renderTime);
                 var searching = !string.IsNullOrWhiteSpace(search);
+                <CadencePanel Items="opportunities" Catalog="catalog" Now="renderTime" />
                 <nav class="board-views" aria-label="Board views">
                     <div class="primary-views">
                         @foreach (var group in PrimaryViews)

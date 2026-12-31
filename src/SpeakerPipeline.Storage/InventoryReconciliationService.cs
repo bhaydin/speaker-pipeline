@@ -129,7 +129,7 @@ internal sealed class InventoryReconciliationService(TableServiceClient tables, 
             Reason = request.Restore ? "Restored the reviewed pre-import state." : change.Evidence
         };
         var audit = new TableEntity(change.Slug, auditId) { ["Kind"] = "History", ["IsFeedback"] = false, ["SourceFingerprint"] = change.SourceFingerprint };
-        if (!request.Restore && InventoryChange.OrganizerFactsFingerprint(change.VerifiedCfp, change.EditionDates, change.SubmissionUrl) is { } facts)
+        if (!request.Restore && InventoryChange.OrganizerFactsFingerprint(change.VerifiedCfp, change.EditionDates, change.SubmissionUrl, change.Classification) is { } facts)
             audit["OrganizerFactsFingerprint"] = facts;
         if (result is not null) audit["ResultVersion"] = result.ETag;
         OpportunityRepository.WritePayload(audit, "Json", JsonSerializer.Serialize(history, OpportunityRepository.Json));

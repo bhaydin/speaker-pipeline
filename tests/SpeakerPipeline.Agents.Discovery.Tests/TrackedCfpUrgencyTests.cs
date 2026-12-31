@@ -8,6 +8,17 @@ public sealed class TrackedCfpUrgencyTests
     private static readonly OpportunityRecord[] Routine = Enumerable.Range(0, 15)
         .Select(i => Row($"routine-{i:00}")).ToArray();
 
+    [Fact]
+    public void Scheduled_refresh_expands_only_for_deadlines_and_respects_the_total_cap()
+    {
+        var due = Enumerable.Range(0, 4).Select(i => Row($"due-{i}", Now.AddHours(2))).ToArray();
+        var budget = new DiscoveryOptions().MaxCfpRechecksPerRun;
+        var selected = TrackedCfpRechecks.Select([.. Routine, .. due], [], Now, budget, expandForDeadlines: true);
+        Assert.Equal(4, selected.Count(t => t.Slug.StartsWith("due-", StringComparison.Ordinal)));
+        Assert.Equal(3, TrackedCfpRechecks.Select(Routine, [], Now, budget, expandForDeadlines: true).Count);
+        Assert.Equal(2, TrackedCfpRechecks.Select(due, [], Now, 2, expandForDeadlines: true).Count);
+    }
+
     [Theory]
     [InlineData(CfpDeadlinePrecision.ZonedTime, 10080, true)]
     [InlineData(CfpDeadlinePrecision.ZonedTime, 10081, true)]

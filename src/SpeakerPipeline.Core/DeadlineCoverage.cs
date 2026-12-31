@@ -39,7 +39,7 @@ public sealed record DeadlineCoverage(int Due, int MissingDecision, int BeforeNe
             evidence.Deadline == cutoff ? cutoff.Date < now.ToOffset(TimeSpan.FromHours(-12)).Date : cutoff <= now);
 
     public static bool IsPast(EventRecord ev, DateTimeOffset now) =>
-        ev.CfpStatus == CfpStatus.Closed || HasExpired(ev, now) ||
+        !ev.IsStanding && (ev.CfpStatus == CfpStatus.Closed || HasExpired(ev, now)) ||
         (ev.EventDateEnd ?? ev.EventDateStart)?.Date < now.UtcDateTime.Date;
 
     public static DeadlineCoverage Measure(IEnumerable<OpportunityRecord> records, DateTimeOffset now)
@@ -50,7 +50,7 @@ public sealed record DeadlineCoverage(int Due, int MissingDecision, int BeforeNe
         {
             if (!IsEligible(record) || IsPast(record.Event, now)) continue;
             if (record.LatestDecision is null) never++;
-            if (record.Event.CfpDeadline is not { } deadline || deadline > now.AddDays(14)) continue;
+            if (record.Event.IsStanding || record.Event.CfpDeadline is not { } deadline || deadline > now.AddDays(14)) continue;
             due++;
             if (!FreshEvidence(record.Event, now)) evidence++;
             if (IsCurrent(record)) continue;

@@ -8,7 +8,7 @@ public static class CatalogScoringContext
 {
     public static IReadOnlyList<CatalogTalk> SelectTalks(EventRecord ev, CatalogSnapshot catalog, int limit)
     {
-        var words = Words($"{ev.Name} {ev.Notes} {string.Join(' ', ev.FocusFit)}");
+        var words = Words($"{ev.Name} {ev.Notes} {ev.Audience} {string.Join(' ', ev.FocusFit)}");
         return catalog.Talks.Where(t => t.Eligible)
             .Select(t => new { Talk = t, Score = Words($"{t.Title} {t.Abstract} {string.Join(' ', t.Topics)} {string.Join(' ', t.Audiences)}").Intersect(words).Count() })
             .OrderByDescending(x => x.Score).ThenBy(x => x.Talk.NeedsReview).ThenBy(x => x.Talk.TalkId, StringComparer.Ordinal)
@@ -18,7 +18,7 @@ public static class CatalogScoringContext
     public static IReadOnlyList<OpportunityHistoryEntry> SelectFeedback(EventRecord ev, IReadOnlyList<OpportunityHistoryEntry> feedback, int limit,
         IReadOnlyList<CatalogTalk>? selectedTalks = null)
     {
-        var words = Words($"{ev.Name} {ev.Notes} {string.Join(' ', ev.FocusFit)}");
+        var words = Words($"{ev.Name} {ev.Notes} {ev.Audience} {string.Join(' ', ev.FocusFit)}");
         var relevantTalkIds = (selectedTalks ?? []).Where(t => Words($"{t.Title} {t.Abstract} {string.Join(' ', t.Topics)}").Overlaps(words))
             .Select(t => t.TalkId).ToHashSet(StringComparer.Ordinal);
         return feedback.Where(f => f.Kind == "Feedback" && f.Decision is not null &&

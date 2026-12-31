@@ -25,10 +25,34 @@ public sealed class EditionReviewQueueTests
         Assert.Equal(Now, entry.FirstSeenUtc);
         await store.SaveAsync((entry with { Resolution = "Dismiss" }).Document(Now), store.Row!.Version);
         await next.LoadAsync(default);
+        var changed = candidate with { Page = new(Url, default, "revised footer") };
+        Assert.False(await next.AlreadyReviewedAsync(changed, default));
+        Assert.True(next.IsSuppressed(changed, fact));
+        Assert.False(next.IsSuppressed(changed, fact with { EventStartDate = Now.AddYears(1) }));
         await next.ObserveAsync(candidate, fact, [], null, default);
         Assert.Equal(0, next.Pending);
         await next.ObserveAsync(candidate, fact with { EventStartDate = Now.AddYears(1) }, [], null, default);
         Assert.Equal(1, next.Pending);
+    }
+
+    [Fact]
+    public async Task Changed_standing_route_is_reconsidered_after_review()
+    {
+        var store = new Store();
+        var queue = new EditionReviewQueue(store, Now);
+        var fact = new ExtractedEvent { EventName = "Alder", EventUrl = Url };
+        var application = DiscoveryCandidate.ForExtracted(Url, SourceSeenOn.Direct, fact) with
+        {
+            Standing = new(OpportunityKind.IndustryConference, EngagementRoute.StandingApplication, 30)
+        };
+        await queue.ObserveAsync(application, fact, [], null, default);
+        var changed = application with { Standing = new(OpportunityKind.IndustryConference, EngagementRoute.SponsorOnly, 30) };
+        Assert.False(await queue.AlreadyReviewedAsync(changed, default));
+        var review = EditionReview.Read(store.Row!);
+        await store.SaveAsync((review with { Resolution = "Create", Target = "alder" }).Document(Now), store.Row!.Version);
+        await queue.LoadAsync(default);
+        Assert.True(await queue.AlreadyReviewedAsync(application, default));
+        Assert.False(await queue.AlreadyReviewedAsync(changed, default));
     }
 
     [Fact]

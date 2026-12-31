@@ -67,7 +67,7 @@ public sealed class ScoringAgent
         if (DeadlineCoverage.IsPast(ev, now) ||
             prior?.Status == OpportunityStatus.NotPursuing || ev.Category == EventCategory.Pass)
             return Tier.Inactive;
-        return ev.CfpDeadline <= now.AddDays(60) ? Tier.Urgent : Tier.Other;
+        return !ev.IsStanding && ev.CfpDeadline <= now.AddDays(60) ? Tier.Urgent : Tier.Other;
     }
 
     public async Task<ScoringRunReport> RunWithReportAsync(CancellationToken ct = default, bool daily = false)
@@ -118,7 +118,7 @@ public sealed class ScoringAgent
             deferred[tier]++;
             try
             {
-                var input = ScoringInput.Prepare(ev, talks, context, catalog, feedback, _options);
+                var input = ScoringInput.Prepare(ev, talks, context, catalog, feedback, _options, prior?.LatestDecision, prior?.UserNotes);
                 if (prior is not null && DeadlineCoverage.IsCurrent(prior) && prior.LatestDecision?.InputFingerprint == input.Fingerprint)
                 {
                     cached++;
@@ -153,7 +153,7 @@ public sealed class ScoringAgent
                 // Capture the prior state before posting the decision overwrites it.
                 var prior = candidate.Prior;
                 var classified = prior?.SystemVerdict is { } systemVerdict ? ev with { Category = ScoringMap.ToCategory(systemVerdict) } : ev;
-                var committed = await ScoreThenPost(ev, talks, context, catalog, feedback, budget, candidate.Input, prior?.LatestDecision, daily, ct);
+                var committed = await ScoreThenPost(ev, talks, context, catalog, feedback, budget, candidate.Input, prior, daily, ct);
                 if (committed is not null) verdicts.Add(ClassifyChange(classified, committed) with { Event = ev });
                 else cached++;
                 deferred[candidate.Tier]--;
@@ -176,13 +176,14 @@ public sealed class ScoringAgent
 
     private async Task<ScoringDecision?> ScoreThenPost(
         EventRecord ev, IReadOnlyList<TalkRecord> talks, PipelineContext context, CatalogSnapshot? catalog,
-        IReadOnlyList<OpportunityHistoryEntry> feedback, ScoringRunBudget budget, ScoringInput input, ScoringDecision? priorDecision,
+        IReadOnlyList<OpportunityHistoryEntry> feedback, ScoringRunBudget budget, ScoringInput input, OpportunityRecord? prior,
         bool daily, CancellationToken ct)
     {
+        var priorDecision = prior?.LatestDecision;
         var decision = await ScoreCoreAsync(ev, talks, context, ct, catalog, feedback, budget, input, priorDecision);
         try
         {
-            OpportunityDecisionPolicy.Validate(new OpportunityRecord { Event = ev, RepeatTalkOverride = ev.RepeatTalkOverride },
+            OpportunityDecisionPolicy.Validate(new OpportunityRecord { Event = ev, RepeatTalkOverride = ev.RepeatTalkOverride, UserNotes = prior?.UserNotes },
                 new OpportunityScoringRequest { Decision = decision, ExpectedETag = ev.ETag ?? "", ScoringInputRevision = ev.ScoringInputRevision, IdempotencyKey = "validation" },
                 DateTimeOffset.UtcNow, catalog);
         }
@@ -247,7 +248,7 @@ public sealed class ScoringAgent
         activity?.SetTag("model.name", _options.ModelName);
         activity?.SetTag("event.slug", eventRecord.Slug);
 
-        input ??= ScoringInput.Prepare(eventRecord, talks, context ?? PipelineContext.Empty, catalog, feedback ?? [], _options);
+        input ??= ScoringInput.Prepare(eventRecord, talks, context ?? PipelineContext.Empty, catalog, feedback ?? [], _options, priorDecision);
         var selected = input.Talks;
         var examples = input.Feedback;
         var prompt = input.Prompt;
@@ -299,6 +300,9 @@ public sealed class ScoringAgent
         }).DistinctBy(m => m.TalkId).Take(3).ToArray();
         var decision = parsed with
         {
+            SuggestedLane = parsed.SuggestedLane ?? (input.InferLane ? Lane.Unclassified : eventRecord.FocusFit[0]),
+            Audience = parsed.Audience ?? (input.InferAudience ? "Unknown" : eventRecord.Audience),
+            InferredLane = input.InferLane, InferredAudience = input.InferAudience,
             DecidedByAgent = $"{_options.AgentName}-{_options.AgentVersion}",
             InputRevision = eventRecord.ScoringInputRevision.ToString(System.Globalization.CultureInfo.InvariantCulture),
             InputFingerprint = input.Fingerprint, EventFactsRevision = input.EventFactsRevision, CalendarRevision = input.CalendarRevision,
@@ -311,6 +315,7 @@ public sealed class ScoringAgent
             ReasoningTokens = response.Usage?.ReasoningTokenCount,
             RecommendedTalkSlug = catalog is null ? parsed.RecommendedTalkSlug : catalog.LegacyTalkAliases.FirstOrDefault(kv => matches.Any(m => m.TalkId == kv.Value)).Key,
         };
+        decision = ApplyRoute(eventRecord.Route, decision, input.SponsorshipApproved);
         if (catalog is not null && decision.Recommendation is Recommendation.SubmitNow or Recommendation.Outreach)
         {
             if (matches.Length == 0)
@@ -339,6 +344,27 @@ public sealed class ScoringAgent
         return decision;
     }
 
+    private static ScoringDecision ApplyRoute(EngagementRoute? route, ScoringDecision decision, bool sponsorshipApproved)
+    {
+        if (route == EngagementRoute.SponsorOnly && !sponsorshipApproved)
+            return decision with { Recommendation = Recommendation.Pass, Rationale = "Sponsor-only access requires explicit owner approval." };
+        if (decision.Recommendation is not (Recommendation.SubmitNow or Recommendation.Outreach)) return decision;
+        if (route == EngagementRoute.Invitation)
+            return decision with { Recommendation = Recommendation.Monitor, Rationale = "Confirm an organizer invitation before pursuing this stage." };
+        var action = route switch
+        {
+            EngagementRoute.StandingApplication => "Use the standing application.",
+            EngagementRoute.OrganizerInquiry => "Send an organizer inquiry.",
+            EngagementRoute.SponsorOnly => "Discuss the approved sponsorship with the organizer.",
+            _ => null,
+        };
+        return action is null ? decision : decision with
+        {
+            Recommendation = Recommendation.Outreach,
+            Rationale = action + " " + (decision.Recommendation == Recommendation.SubmitNow ? decision.FitRationale : decision.Rationale),
+        };
+    }
+
     internal static ScoringDecision ParseDecision(string rawJson, string expectedSlug)
     {
         // Some models prefix with ```json fences; tolerate them.
@@ -358,6 +384,11 @@ public sealed class ScoringAgent
 
         var dto = JsonSerializer.Deserialize<ScoringDecisionDto>(trimmed, JsonOpts)
             ?? throw new InvalidOperationException("Scoring model returned non-JSON output.");
+        if (dto.SuggestedLane is { } lane && !Enum.IsDefined(lane))
+            throw new InvalidOperationException("Unknown scoring lane.");
+        var audience = dto.Audience?.Trim();
+        if (audience is { Length: > 120 } || audience?.Any(char.IsControl) == true)
+            throw new InvalidOperationException("Scoring audience must be a short single line.");
 
         if (!string.Equals(dto.EventSlug, expectedSlug, StringComparison.OrdinalIgnoreCase))
         {
@@ -373,6 +404,7 @@ public sealed class ScoringAgent
             FitScore = dto.FitScore,
             EffortScore = dto.EffortScore,
             ConfidenceScore = dto.ConfidenceScore,
+            SuggestedLane = dto.SuggestedLane, Audience = string.IsNullOrWhiteSpace(audience) ? null : audience,
             RecommendedTalkSlug = dto.RecommendedTalkSlug,
             FitRationale = dto.FitRationale, ChangeReason = dto.ChangeReason, EffortRationale = dto.EffortRationale, GeographyRationale = dto.GeographyRationale,
             MatchedTalks = dto.MatchedTalks ?? [],
@@ -387,6 +419,8 @@ public sealed class ScoringAgent
         public int FitScore { get; init; }
         public int EffortScore { get; init; }
         public int ConfidenceScore { get; init; }
+        public Lane? SuggestedLane { get; init; }
+        public string? Audience { get; init; }
         public string? RecommendedTalkSlug { get; init; }
         public string? FitRationale { get; init; }
         public string? ChangeReason { get; init; }

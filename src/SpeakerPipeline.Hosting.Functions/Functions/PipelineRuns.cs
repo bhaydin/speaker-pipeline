@@ -88,6 +88,25 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
                 ? (await opportunities.GetOpportunitiesAsync(ct)).ToDictionary(o => o.Slug)
                 : new Dictionary<string, OpportunityRecord>();
             var now = time.GetUtcNow();
+            foreach (var item in current.Values.Where(o => !o.DoNotResurface && !o.IsSnoozed(now)))
+            {
+                var ev = item.Event;
+                var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, PipelineHealth.Zone).Date);
+                var review = ev.IsStanding && ev.ReviewBy <= today && DeadlineCoverage.IsEligible(item);
+                var past = (ev.EventDateEnd ?? ev.EventDateStart) is { } end && DateOnly.FromDateTime(end.Date) < today
+                    && (item.Status is OpportunityStatus.Accepted or OpportunityStatus.Submitted ||
+                        item.UserStatus is OpportunityStatus.Outreach or OpportunityStatus.Drafting);
+                if (!review && !past) continue;
+                var due = past ? (ev.EventDateEnd ?? ev.EventDateStart)!.Value.ToString("yyyy-MM-dd") : ev.ReviewBy!.Value.ToString("O");
+                var key = (past ? "outcome-" : "review-") + OperationState.Key(item.Slug + "/" + due);
+                await notifier.NotifyAsync(new Notification
+                {
+                    Subject = past ? "Confirm the speaking outcome" : "Review a standing opportunity",
+                    HtmlBody = System.Net.WebUtility.HtmlEncode(ev.Name) + (past
+                        ? " has passed. Confirm the actual outcome in planning." : $" is ready for review ({ev.Route})."),
+                    DeliveryKey = key,
+                }, ct);
+            }
             var urgentItems = result.UrgentDeadlines.Concat(current.Values
                 .Where(o => OpportunityNotificationPolicy.NeedsSnoozeRescue(o, now))
                 .Select(o => new UrgentDeadline(o.Slug, o.Event.Name, o.Event.CfpDeadline!.Value,

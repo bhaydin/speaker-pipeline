@@ -25,7 +25,7 @@ public static class OpportunityNotificationPolicy
         // passed must never advertise an expired/closed/unverified CFP as SubmitNow.
         var ev = opportunity.Event;
         if (verdict == Recommendation.SubmitNow &&
-            (!Uri.TryCreate(ev.CfpUrl, UriKind.Absolute, out var cfp) || cfp.Scheme is not ("http" or "https") ||
+            (ev.IsStanding || !Uri.TryCreate(ev.CfpUrl, UriKind.Absolute, out var cfp) || cfp.Scheme is not ("http" or "https") ||
              ev.CfpStatus is CfpStatus.Closed or CfpStatus.NotYetOpen or CfpStatus.RevalidateLive || ev.CfpDeadline <= now ||
              ev.CfpStatus != CfpStatus.Open && !(ev.CfpDeadline > now)))
             return null;

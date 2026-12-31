@@ -13,6 +13,26 @@ public sealed class PlanningLeadTests
     private static Task<PreparedIngest> MustReplay(CancellationToken ct) => throw new Exception("Unexpected second preparation");
 
     [MaintenanceAzuriteFact]
+    public async Task Legacy_cutoff_cannot_silently_corrupt_a_standing_program()
+    {
+        var table = await CreateTable();
+        try
+        {
+            var board = new OpportunityRepository(table, TimeProvider.System);
+            var current = await board.UpsertFactsAsync(Facts("program") with
+            {
+                Route = EngagementRoute.StandingApplication, ReviewBy = new(2029, 1, 1), ReviewCadenceDays = 60
+            });
+            var legacy = Facts("program") with { ETag = current.ETag, CfpDeadline = DateTimeOffset.UtcNow.AddDays(30) };
+            await Assert.ThrowsAsync<OpportunityConflictException>(() => board.UpsertFactsAsync(legacy));
+            var updated = await board.UpsertFactsAsync(legacy with { Route = EngagementRoute.OpenCall });
+            Assert.Null(updated.Event.ReviewBy);
+            Assert.Null(updated.Event.ReviewCadenceDays);
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
+    [MaintenanceAzuriteFact]
     public async Task Reviewed_creation_cannot_retarget_another_intakes_edition()
     {
         var table = await CreateTable();

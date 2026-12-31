@@ -9,6 +9,34 @@ public sealed class InventoryPreviewTests
     private static readonly Uri Origin = new("https://fictional.example/");
 
     [Fact]
+    public void Reviewed_classification_preserves_owner_state_and_repeat_preview_is_empty()
+    {
+        var original = Live("oak", "Oak Community 2028") with
+        {
+            UserStatus = OpportunityStatus.Outreach, PlacementSource = PlacementSource.User, OwnerPriority = 2
+        };
+        Assert.Throws<System.Text.Json.JsonException>(() => System.Text.Json.JsonSerializer.Deserialize<InventoryClassification>("{}"));
+        var book = new PlanningWorkbook(InventoryPlan.Hash("classification"), [Row("Outreach", 6, original.Event.Name)]);
+        var classification = new InventoryClassification(OpportunityKind.CommunityCall, EngagementRoute.StandingApplication,
+            EventFormat.Virtual, new(2028, 1, 28), 30, "Search");
+        var choices = new InventorySelections(book.Hash, [new("Outreach!A6", "facts", "Verified rolling form", "oak", Classification: classification)]);
+        var preview = InventoryPreview.Build(Origin, book, new Dictionary<string, OpportunityRecord> { ["oak"] = original }, choices);
+        Assert.Null(original.Event.Kind);
+        var change = Assert.Single(preview.Plan.Changes);
+        var updated = change.Project(original);
+        Assert.True(updated.Event.IsStanding);
+        Assert.Equal(classification.ReviewBy, updated.Event.ReviewBy);
+        Assert.Equal(original.UserStatus, updated.UserStatus);
+        Assert.Equal(original.OwnerPriority, updated.OwnerPriority);
+        Assert.Equal(original.PlacementSource, updated.PlacementSource);
+        Assert.Equal(OpportunityStatus.Accepted, change.Project(original with { UserStatus = OpportunityStatus.Accepted }).Status);
+        Assert.Throws<ArgumentException>(() => change.Project(original with { UserStatus = OpportunityStatus.Delivered }));
+        Assert.Throws<ArgumentException>(() => change.Project(original with { ETag = "newer" }));
+        Assert.Empty(InventoryPreview.Build(Origin, book,
+            new Dictionary<string, OpportunityRecord> { ["oak"] = updated }, choices).Plan.Changes);
+    }
+
+    [Fact]
     public void Workbook_passes_override_pipeline_placements_and_newer_explicit_decisions_and_live_only_rows_survive()
     {
         var match = Live("summit", "Oak Summit 2028");

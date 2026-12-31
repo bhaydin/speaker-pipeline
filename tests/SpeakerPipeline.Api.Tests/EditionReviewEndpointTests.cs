@@ -96,6 +96,9 @@ public sealed class EditionReviewEndpointTests
         Assert.Equal(HttpStatusCode.PreconditionFailed, await Dismiss(original, "different"));
         Assert.Equal(saved, store.Row);
         Assert.Empty((await http.GetFromJsonAsync<JsonElement>(route)).GetProperty("items").EnumerateArray());
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/v1/planning/cadence?offset=-1")).StatusCode);
+        var page = await http.GetFromJsonAsync<JsonElement>("/v1/planning/cadence?offset=100&limit=1");
+        Assert.Empty(page.GetProperty("links").EnumerateArray());
     }
 
     [Fact]

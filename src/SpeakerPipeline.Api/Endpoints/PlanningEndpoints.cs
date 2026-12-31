@@ -90,6 +90,16 @@ internal static class PlanningEndpoints
         });
         group.MapPost("/ingest", Ingest);
         group.MapEditionReviews();
+        group.MapGet("/cadence", async (IOpportunityRepository board, IConfiguration config, IServiceProvider services,
+            TimeProvider clock, int? offset, int? limit, CancellationToken ct) =>
+        {
+            if (offset < 0 || limit is < 1 or > 100) return Results.BadRequest();
+            var catalog = config.GetValue<bool>("Catalog:Enabled")
+                ? await services.GetRequiredService<ICatalogRepository>().GetAsync(ct) : null;
+            var view = SpeakingCadence.Build(await board.GetAllAsync(ct), catalog, clock.GetUtcNow());
+            return Results.Ok(new { view.Months, view.Yield, view.GenerationId, totalLinks = view.Links.Length,
+                links = view.Links.Skip(offset ?? 0).Take(limit ?? 25) });
+        });
     }
 
     private static bool Conditional(HttpContext context, string key, out string version)
@@ -139,7 +149,32 @@ internal static class PlanningEndpoints
             using var response = await client.SendAsync(message, token);
             response.EnsureSuccessStatusCode();
             var plan = await response.Content.ReadFromJsonAsync<PreparedIngest>(Wire, token);
-            return plan?.Result is null ? throw new InvalidDataException("Missing prepared intake result.") : plan;
+            if (plan?.Result is null) throw new InvalidDataException("Missing prepared intake result.");
+            if (request.Kind is null && request.Route is null && request.ReviewBy is null && request.ReviewCadenceDays is null) return plan;
+            if (plan.Result.Status is IngestStatus.AlreadyTracked or IngestStatus.Updated &&
+                (request.Selection is null || request.Selection.Slug != plan.Result.Slug || request.Selection.ETag != plan.ExpectedETag))
+                throw new OpportunityConflictException("Confirm the existing edition and its current ETag before reclassifying it.");
+            if (plan.Facts is null && plan.Result.Status == IngestStatus.AlreadyTracked && plan.Result.Slug is { } slug)
+            {
+                var board = context.RequestServices.GetRequiredService<IOpportunityRepository>();
+                var item = await board.GetAsync(slug, token);
+                if (item is null || item.DoNotResurface || plan.ExpectedETag != item.ETag)
+                    throw new OpportunityConflictException("Refresh the target before reclassifying it.", item);
+                plan = plan with
+                {
+                    Facts = item.Event with { ETag = item.ETag },
+                    Result = plan.Result with { Status = IngestStatus.Updated, Message = "Updated reviewed opportunity classification." }
+                };
+            }
+            if (plan.Facts is null) return plan;
+            var classified = plan.Facts with
+            {
+                Kind = request.Kind ?? plan.Facts.Kind, Route = request.Route ?? plan.Facts.Route,
+                ReviewBy = request.ReviewBy ?? (request.Route == EngagementRoute.OpenCall ? null : plan.Facts.ReviewBy),
+                ReviewCadenceDays = request.ReviewCadenceDays ?? (request.Route == EngagementRoute.OpenCall ? null : plan.Facts.ReviewCadenceDays),
+            };
+            if (!classified.HasValidRoute()) throw new ArgumentException("Check the engagement route, date and review cadence.");
+            return plan with { Facts = classified };
         }
     }
 

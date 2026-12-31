@@ -196,7 +196,8 @@ test("discovery distinguishes read/write tools and rejects calls without a Site 
   const discovered = await (await rpc("server/discover")).json();
   assert.deepEqual(discovered.result.supportedVersions, ["2026-07-28"]);
   const { result } = await (await rpc("tools/list")).json();
-  assert.equal(result.tools.length, 13);
+  assert.equal(result.tools.length, 14);
+  assert.equal(result.tools.find(t => t.name === "get_speaking_cadence").annotations.readOnlyHint, true);
   assert.equal(result.tools.find(t => t.name === "get_talk_evidence").annotations.readOnlyHint, true);
   assert.deepEqual(result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ["assess_talk_readiness", "update_backlog", "add_lead_from_url", "record_submission", "register_talk", "resolve_edition_review"]);
   assert.equal((await rpc("tools/call", { name: "list_talks", arguments: {} }, "")).status, 401);
@@ -482,6 +483,10 @@ test("talk registration, reconciliation and edition review use observed tokens a
   assert.equal(requests[8].init.headers["If-None-Match"], "*");
   assert.equal(requests[9].init.headers["If-Match"], "before");
   assert.deepEqual(JSON.parse(requests[9].init.body).scope, scope);
+  await invoke("get_speaking_cadence", { offset: 25, limit: 10 });
+  assert.equal(requests[10].url.pathname, "/v1/planning/cadence");
+  assert.equal(requests[10].url.searchParams.get("offset"), "25");
+  assert.equal(requests[10].url.searchParams.get("limit"), "10");
 });
 
 test("disconnect during account verification prevents an old callback from linking again", async t => {

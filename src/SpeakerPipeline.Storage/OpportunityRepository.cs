@@ -162,7 +162,8 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
             {
                 SystemVerdict = decision.Recommendation, LatestDecision = decision, LatestDecisionId = id,
                 DailyNotice = announce ? new DailyScoreNotice(id, priorCategory) : null,
-                Event = current.Event with { NextAction = decision.Rationale, DecidedByAgent = decision.DecidedByAgent },
+                Event = decision.ApplyClassification(current.Event, current.LatestDecision) with
+                    { NextAction = decision.Rationale, DecidedByAgent = decision.DecidedByAgent },
             };
             var history = new OpportunityHistoryEntry
             {
@@ -235,9 +236,15 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
             DiscoverySource = current.Event.DiscoverySource ?? record.DiscoverySource,
             DiscoveryFirstSeenUtc = current.Event.DiscoveryFirstSeenUtc ?? record.DiscoveryFirstSeenUtc,
             DiscoveryListingUrl = current.Event.DiscoveryListingUrl ?? record.DiscoveryListingUrl,
+            Kind = record.Kind ?? current.Event.Kind, Route = record.Route ?? current.Event.Route,
+            ReviewBy = record.Route == EngagementRoute.OpenCall ? null : record.ReviewBy ?? current.Event.ReviewBy,
+            ReviewCadenceDays = record.Route == EngagementRoute.OpenCall ? null : record.ReviewCadenceDays ?? current.Event.ReviewCadenceDays,
+            Audience = record.Audience ?? current.Event.Audience,
             NextAction = current.Event.NextAction, DecidedByAgent = current.Event.DecidedByAgent,
             ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = current.RepeatTalkOverride, RecordedSubmissionStatus = null,
         };
+        if (!facts.HasValidRoute())
+            throw new OpportunityConflictException("Review the engagement route before changing the cutoff.", current);
         // Verification timestamps alone do not invalidate an in-flight model decision.
         var previous = current.Event with { ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = current.RepeatTalkOverride, RecordedSubmissionStatus = null };
         var material = ScoringFacts(previous) != ScoringFacts(facts);

@@ -7,16 +7,24 @@ namespace SpeakerPipeline.Core;
 /// <summary>A single organizer-published continuous span of local program dates.</summary>
 public sealed record InventoryEditionDates(string SourceUrl, DateTimeOffset CheckedAtUtc, DateOnly Start, DateOnly End, string Detail);
 
+public sealed record InventoryClassification([property: JsonRequired] OpportunityKind Kind, [property: JsonRequired] EngagementRoute Route,
+    [property: JsonRequired] EventFormat Format,
+    DateOnly? ReviewBy = null, int? ReviewCadenceDays = null, string? DiscoverySource = null,
+    DateTimeOffset? FirstSeenUtc = null, string? ListingUrl = null);
+
 /// <summary>A reviewed historical workbook row. Fields with no recorded value preserve live values.</summary>
 public sealed record InventoryChange(
     string SourceRow, string SourceFingerprint, string Slug, string? ExpectedVersion, string Evidence,
     EventRecord? Create, OpportunityStatus? OwnerStatus, int? OwnerPriority, string? TalkAngle,
     string? Notes, string? NextAction, string? DecisionReason, int? RevisitYear,
     string? SourceName = null, string? SourceUrl = null, bool Closed = false, CfpEvidenceRecord? VerifiedCfp = null, bool ReplaceDeclineReason = false,
-    InventoryEditionDates? EditionDates = null, string? SubmissionUrl = null)
+    InventoryEditionDates? EditionDates = null, string? SubmissionUrl = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InventoryClassification? Classification = null)
 {
-    public static string? OrganizerFactsFingerprint(CfpEvidenceRecord? cfp, InventoryEditionDates? dates, string? submissionUrl) =>
-        cfp is null && dates is null ? null : InventoryPlan.Hash(new { Cfp = cfp, Dates = dates, SubmissionUrl = submissionUrl });
+    public static string? OrganizerFactsFingerprint(CfpEvidenceRecord? cfp, InventoryEditionDates? dates, string? submissionUrl,
+        InventoryClassification? classification = null) =>
+        classification is not null ? InventoryPlan.Hash(new { Cfp = cfp, Dates = dates, SubmissionUrl = submissionUrl, Classification = classification }) :
+            cfp is null && dates is null ? null : InventoryPlan.Hash(new { Cfp = cfp, Dates = dates, SubmissionUrl = submissionUrl });
 
     public OpportunityRecord Project(OpportunityRecord? before)
     {
@@ -53,7 +61,13 @@ public sealed record InventoryChange(
             if (OwnerStatus != OpportunityStatus.NotPursuing || RevisitYear.HasValue) declineReason = null;
             else if (ReplaceDeclineReason || declineReason is null) declineReason = DecisionReason;
         }
-        return prior with
+        if (Classification is { } c && (before is null || before.DoNotResurface || before.Status is OpportunityStatus.NotPursuing
+            or OpportunityStatus.Dropped or OpportunityStatus.Rejected or OpportunityStatus.Delivered || !Enum.IsDefined(c.Format)
+            || !Enum.IsDefined(c.Kind) || !Enum.IsDefined(c.Route) || OwnerStatus is not null || Notes is not null || OwnerPriority is not null ||
+            c.ListingUrl is not null && EditionResolver.PageKey(c.ListingUrl) is null ||
+            c.DiscoverySource is not null && c.DiscoverySource != "Search" && !Enum.IsDefined(typeof(SourceSeenOn), c.DiscoverySource)))
+            throw new ArgumentException("Classification requires a reviewed in-play edition and known values.");
+        var projected = prior with
         {
             Event = prior.Event with
             {
@@ -65,6 +79,13 @@ public sealed record InventoryChange(
                 EventDateStart = EditionDates is null ? prior.Event.EventDateStart : EditionDates.Start.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
                 EventDateEnd = EditionDates is null ? prior.Event.EventDateEnd : EditionDates.End.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
                 CfpUrl = SubmissionUrl ?? prior.Event.CfpUrl,
+                Kind = Classification?.Kind ?? prior.Event.Kind, Route = Classification?.Route ?? prior.Event.Route,
+                Format = Classification?.Format ?? prior.Event.Format,
+                ReviewBy = Classification is null ? prior.Event.ReviewBy : Classification.ReviewBy,
+                ReviewCadenceDays = Classification is null ? prior.Event.ReviewCadenceDays : Classification.ReviewCadenceDays,
+                DiscoverySource = prior.Event.DiscoverySource ?? Classification?.DiscoverySource,
+                DiscoveryFirstSeenUtc = prior.Event.DiscoveryFirstSeenUtc ?? Classification?.FirstSeenUtc,
+                DiscoveryListingUrl = prior.Event.DiscoveryListingUrl ?? Classification?.ListingUrl,
                 CfpDeadline = VerifiedCfp is null ? prior.Event.CfpDeadline : VerifiedCfp.Deadline
             },
             PlacementSource = OwnerStatus is null || OwnerStatus == prior.UserStatus ? prior.PlacementSource : PlacementSource.Migration,
@@ -77,6 +98,9 @@ public sealed record InventoryChange(
             SnoozedUntilUtc = OwnerStatus is null || OwnerStatus == prior.Status ? prior.SnoozedUntilUtc : null,
             RevisitYear = OwnerStatus is null ? RevisitYear ?? prior.RevisitYear : RevisitYear
         };
+        if (!projected.Event.HasValidRoute())
+            throw new ArgumentException("Standing routes require a review date and cadence without a CFP deadline.");
+        return projected;
     }
 }
 

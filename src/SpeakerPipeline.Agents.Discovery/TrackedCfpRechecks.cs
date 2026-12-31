@@ -34,7 +34,7 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
     {
         var result = new List<DiscoveryCandidate>();
         var robots = new SeriesRobots(http);
-        foreach (var target in Select(inventory, alreadyFetching, now, limit, forecasts))
+        foreach (var target in Select(inventory, alreadyFetching, now, limit, forecasts, expandForDeadlines: true))
         {
             try
             {
@@ -62,7 +62,8 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
     }
 
     internal static IReadOnlyList<CfpRecheckTarget> Select(IReadOnlyList<OpportunityRecord> inventory,
-        IEnumerable<string> alreadyFetching, DateTimeOffset now, int limit, IReadOnlyList<SeriesForecast>? forecasts = null)
+        IEnumerable<string> alreadyFetching, DateTimeOffset now, int limit, IReadOnlyList<SeriesForecast>? forecasts = null,
+        bool expandForDeadlines = false)
     {
         if (limit <= 0) return [];
         var candidates = new List<CfpRecheckTarget>();
@@ -73,7 +74,7 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
         var revisits = OpportunityRevisits.Find(inventory, now);
         var tracked = (forecasts ?? []).Select(f => f.Prior.Slug).ToHashSet(StringComparer.Ordinal);
         foreach (var revisit in revisits.Where(r => r.State == RevisitState.AwaitingEdition &&
-                     r.Source.RevisitYear >= now.Year && !r.Source.DoNotResurface && !tracked.Contains(r.Source.Slug)))
+                     r.Source.RevisitYear >= now.Year && !r.Source.Event.IsStanding && !r.Source.DoNotResurface && !tracked.Contains(r.Source.Slug)))
         {
             if (EditionResolver.PageKey(revisit.Source.Event.EventUrl ?? revisit.Source.Event.CfpUrl) is { } url)
                 candidates.Add(new(revisit.Source.Slug, url, revisit.Source.RevisitYear));
@@ -81,7 +82,7 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
         foreach (var item in inventory.Where(o => DeadlineCoverage.IsEligible(o) || o.Status == OpportunityStatus.Review))
         {
             var row = item.Event;
-            if (item.DoNotResurface || item.IsSnoozed(now) || (row.EventDateEnd ?? row.EventDateStart)?.Date < now.UtcDateTime.Date ||
+            if (row.IsStanding || item.DoNotResurface || item.IsSnoozed(now) || (row.EventDateEnd ?? row.EventDateStart)?.Date < now.UtcDateTime.Date ||
                 EditionResolver.EditionYear(row) < now.Year) continue;
             if (row.CfpEvidence is { IsOrganizerSource: true } existing && row.CfpStatus != CfpStatus.RevalidateLive
                 && existing.CheckedAtUtc <= now && now - existing.CheckedAtUtc < CfpAvailability.MaxEvidenceAge - TimeSpan.FromDays(1)) continue;
@@ -112,8 +113,11 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
             .OrderByDescending(t => imminent[t].LastChance)
             .ThenBy(t => imminent[t].Deadline.Date).ThenBy(t => imminent[t].Priority).ToArray();
         var ordinary = sorted.Where(t => !imminent.ContainsKey(t)).ToArray();
+        // Retain the normal rotation budget. Borrow free page slots only for imminent calls.
+        if (expandForDeadlines) limit = Math.Min(limit, Math.Max(3, urgent.Length + (ordinary.Length + probes.Length > 0 ? 1 : 0)));
         // Retain one rotating slot unless deadlines before the next timer consume the whole budget.
-        var reserve = ordinary.Length > 0 && limit > 1 && urgent.Count(t => imminent[t].LastChance) < limit ? 1 : 0;
+        var reserve = ordinary.Length > 0 && limit > 1 && urgent.Count(t => imminent[t].LastChance) < limit &&
+            (!expandForDeadlines || urgent.Length < limit) ? 1 : 0;
         var prioritySlots = Math.Min(urgent.Length, limit - reserve);
         var remaining = limit - prioritySlots;
         var alternate = remaining == 1 && ordinary.Length > 0 && probes.Length > 0;
