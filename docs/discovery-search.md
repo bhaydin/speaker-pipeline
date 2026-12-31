@@ -27,9 +27,12 @@ ten Sessionize and PaperCall queries, plus four public source families.
 | [CNCF](https://www.cncf.io/) | Cloud native, AI, observability and platform community speaking opportunities. |
 | [OpenTelemetry](https://opentelemetry.io/) | Practitioner presentation programs and community speaker invitations. |
 
-The additions use generic public domains and topic/intake terms, without private
-pipeline targets, contacts or owner notes. They are interleaved with the existing
-queries while preserving the original queries and their relative order. The
+The additions use generic public domains and speaker-intake terms, without
+private pipeline targets, contacts or owner notes. Domain filters and ungrouped
+search terms are compatible with the existing adapters; do not combine `site:`
+filters with parenthesized Boolean groups, which Tavily rejects before sending a
+request. Existing evaluation determines topical fit. The queries are interleaved
+while preserving the original queries and their relative order. The
 release sets `Search__MaxQueriesPerRun=14` so the four additions are eligible
 instead of being silently omitted by the previous ten-query limit.
 
