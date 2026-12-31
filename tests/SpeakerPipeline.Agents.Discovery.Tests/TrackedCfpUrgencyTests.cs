@@ -102,6 +102,15 @@ public sealed class TrackedCfpUrgencyTests
     }
 
     [Fact]
+    public void Shared_page_keeps_the_most_urgent_edition_before_url_deduplication()
+    {
+        var urgent = Row("z-today", Now.AddHours(1));
+        var later = Row("a-later", Now.AddDays(13));
+        later = later with { Event = later.Event with { CfpUrl = urgent.Event.CfpUrl } };
+        Assert.Equal(urgent.Slug, Assert.Single(Select([later, urgent], Now)).Slug);
+    }
+
+    [Fact]
     public void Last_chances_can_use_all_slots_and_a_shared_url_goes_to_the_urgent_edition()
     {
         var first = Row("first", Now.AddHours(1));

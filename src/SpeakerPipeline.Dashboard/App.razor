@@ -52,6 +52,10 @@
         else
         {
             <section class="page-heading"><div><h1>@Heading</h1><p>@Description</p></div><button class="button secondary" disabled="@busy" @onclick="Refresh">↻ Refresh</button></section>
+            @if (runs.Where(r => r.Agent == "discovery" && r.Metrics.ContainsKey("pending edition reviews")).OrderByDescending(r => r.StartedUtc).FirstOrDefault()?.Metrics["pending edition reviews"] is > 0 and var reviews)
+            {
+                <p class="warning" role="status">Editions awaiting owner review at last discovery: @reviews. Open the planning integration to review matches.</p>
+            }
             @if (error is not null) { <div class="notice error" role="alert">@error <button @onclick="() => error = null" aria-label="Dismiss error">×</button></div> }
             @if (notice is not null) { <div class="notice success" role="status">@notice</div> }
             @if (tab == "board")

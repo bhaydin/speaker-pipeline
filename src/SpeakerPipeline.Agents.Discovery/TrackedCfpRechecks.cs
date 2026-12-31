@@ -2,22 +2,54 @@ using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Agents.Discovery;
 
-public sealed record CfpRecheckTarget(string Slug, string Url, int? RevisitYear);
+public sealed record CfpRecheckTarget(string Slug, string Url, int? RevisitYear)
+{
+    internal SeriesForecast? Forecast { get; init; }
+}
 
 /// <summary>Use part of the scheduled extraction budget to refresh organizer evidence on tracked opportunities.</summary>
-public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient opportunities)
+public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient opportunities, ICatalogApiClient? catalog = null)
 {
     internal Task<IReadOnlyList<OpportunityRecord>> ReadAsync(CancellationToken ct) => opportunities.GetOpportunitiesAsync(ct);
 
+    internal async Task<IReadOnlyList<SeriesForecast>> ForecastAsync(IReadOnlyList<OpportunityRecord> board,
+        DiscoveryOptions options, DateTimeOffset now, DiscoveryDiagnostics diagnostics, CancellationToken ct)
+    {
+        IReadOnlyList<CatalogDelivery> deliveries = [];
+        if (catalog is not null)
+        {
+            try { deliveries = (await catalog.GetCatalogAsync(ct)).Deliveries; }
+            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException ||
+                ex is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                diagnostics.Add("series", "catalog_unavailable");
+            }
+        }
+        return SeriesCalendar.Build(board, deliveries, options.Series, now);
+    }
+
     internal async Task<IReadOnlyList<DiscoveryCandidate>> FetchAsync(IReadOnlyList<OpportunityRecord> inventory,
-        IEnumerable<string> alreadyFetching, DateTimeOffset now, int limit, DiscoveryDiagnostics diagnostics, CancellationToken ct)
+        IEnumerable<string> alreadyFetching, DateTimeOffset now, int limit, DiscoveryDiagnostics diagnostics, CancellationToken ct,
+        IReadOnlyList<SeriesForecast>? forecasts = null)
     {
         var result = new List<DiscoveryCandidate>();
-        foreach (var target in Select(inventory, alreadyFetching, now, limit))
+        var robots = new SeriesRobots(http);
+        foreach (var target in Select(inventory, alreadyFetching, now, limit, forecasts))
         {
             try
             {
-                var (url, html) = await PublicEventPage.FetchAsync(http, new Uri(target.Url), ct);
+                var request = new Uri(target.Url);
+                Func<Uri, bool>? allowed = null;
+                if (target.Forecast is not null)
+                {
+                    allowed = await robots.ForOriginAsync(request, ct);
+                    if (!allowed(request))
+                    {
+                        diagnostics.Add("series", "robots_disallowed");
+                        continue;
+                    }
+                }
+                var (url, html) = await PublicEventPage.FetchAsync(http, request, ct, allowed);
                 var page = new SourcePage(url.AbsoluteUri, UrlCanonicalizer.InferSource(url.AbsoluteUri), WatchlistSource.Normalize(html));
                 result.Add(DiscoveryCandidate.ForPage(page) with { Recheck = target });
             }
@@ -30,7 +62,7 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
     }
 
     internal static IReadOnlyList<CfpRecheckTarget> Select(IReadOnlyList<OpportunityRecord> inventory,
-        IEnumerable<string> alreadyFetching, DateTimeOffset now, int limit)
+        IEnumerable<string> alreadyFetching, DateTimeOffset now, int limit, IReadOnlyList<SeriesForecast>? forecasts = null)
     {
         if (limit <= 0) return [];
         var candidates = new List<CfpRecheckTarget>();
@@ -39,8 +71,9 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
         var nextRun = new DateTimeOffset(now.UtcDateTime.Date.AddHours(5));
         if (nextRun <= now) nextRun = nextRun.AddDays(1);
         var revisits = OpportunityRevisits.Find(inventory, now);
+        var tracked = (forecasts ?? []).Select(f => f.Prior.Slug).ToHashSet(StringComparer.Ordinal);
         foreach (var revisit in revisits.Where(r => r.State == RevisitState.AwaitingEdition &&
-                     r.Source.RevisitYear >= now.Year && !r.Source.DoNotResurface))
+                     r.Source.RevisitYear >= now.Year && !r.Source.DoNotResurface && !tracked.Contains(r.Source.Slug)))
         {
             if (EditionResolver.PageKey(revisit.Source.Event.EventUrl ?? revisit.Source.Event.CfpUrl) is { } url)
                 candidates.Add(new(revisit.Source.Slug, url, revisit.Source.RevisitYear));
@@ -62,24 +95,35 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
         }
 
         var seen = alreadyFetching.Select(EditionResolver.PageKey).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var probes = (forecasts ?? []).Where(f => f.InWindow(now))
+            .SelectMany(f => f.Pages().Select(url => new CfpRecheckTarget(f.Prior.Slug, url, f.Year) { Forecast = f }))
+            .Where(t => !seen.Contains(t.Url)).DistinctBy(t => t.Url).ToArray();
+        var probeUrls = probes.Select(t => t.Url).ToHashSet(StringComparer.Ordinal);
         // A permanently broken or still-unannounced page must not monopolize tomorrow's budget.
         var sorted = candidates.OrderByDescending(imminent.ContainsKey)
             .ThenByDescending(c => imminent.TryGetValue(c, out var rank) && rank.LastChance)
             .ThenBy(c => imminent.TryGetValue(c, out var rank) ? rank.Deadline.Date : DateTime.MaxValue)
             .ThenBy(c => imminent.TryGetValue(c, out var rank) ? rank.Priority : int.MaxValue)
-            .ThenBy(c => c.Slug, StringComparer.Ordinal).Where(c => seen.Add(c.Url)).ToArray();
+            .ThenBy(c => c.Slug, StringComparer.Ordinal)
+            .Where(c => imminent.ContainsKey(c) || !probeUrls.Contains(c.Url))
+            .Where(c => seen.Add(c.Url)).ToArray();
         var day = DateOnly.FromDateTime(now.UtcDateTime).DayNumber;
         var urgent = Rotate(sorted.Where(imminent.ContainsKey).ToArray(), day)
             .OrderByDescending(t => imminent[t].LastChance)
             .ThenBy(t => imminent[t].Deadline.Date).ThenBy(t => imminent[t].Priority).ToArray();
-        if (urgent.Length == 0) return Rotate(sorted, (long)day * limit).Take(limit).ToArray();
-
         var ordinary = sorted.Where(t => !imminent.ContainsKey(t)).ToArray();
         // Retain one rotating slot unless deadlines before the next timer consume the whole budget.
         var reserve = ordinary.Length > 0 && limit > 1 && urgent.Count(t => imminent[t].LastChance) < limit ? 1 : 0;
         var prioritySlots = Math.Min(urgent.Length, limit - reserve);
-        var ordinarySlots = limit - prioritySlots;
-        return urgent.Take(prioritySlots).Concat(Rotate(ordinary, (long)day * ordinarySlots).Take(ordinarySlots)).ToArray();
+        var remaining = limit - prioritySlots;
+        var alternate = remaining == 1 && ordinary.Length > 0 && probes.Length > 0;
+        // On alternating days, advance by one position per turn so an even-sized list cannot starve.
+        var turn = alternate ? day / 2 : day;
+        var seriesSlots = ordinary.Length == 0 ? remaining : alternate ? day % 2 : Math.Max(0, remaining - 1);
+        var selected = Rotate(probes, turn).Where(t => !seen.Contains(t.Url)).Take(seriesSlots).ToArray();
+        var ordinarySlots = remaining - selected.Length;
+        return urgent.Take(prioritySlots).Concat(selected)
+            .Concat(Rotate(ordinary, (long)turn * ordinarySlots).Take(ordinarySlots)).ToArray();
     }
 
     private static bool ClosesBy(EventRecord row, string target, DateTimeOffset now, DateTimeOffset through)

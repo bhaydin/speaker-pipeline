@@ -50,7 +50,12 @@ public sealed record DiscoveryRunReport(
     IReadOnlyList<DiscoveryResult> Quarantined,
     DiscoveryFunnel Funnel,
     IReadOnlyList<RunIssue>? Issues = null,
-    IReadOnlyDictionary<string, int>? SourceCoverage = null);
+    IReadOnlyDictionary<string, int>? SourceCoverage = null)
+{
+    public IReadOnlyList<MissingSeriesAlert> MissingSeries { get; init; } = [];
+}
+
+public sealed record MissingSeriesAlert(string Id, string DisplayName, int ForecastYear);
 
 /// <summary>
 /// Per-run candidate accounting, from source output to tracker write, with a

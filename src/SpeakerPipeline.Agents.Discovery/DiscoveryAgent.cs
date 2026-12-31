@@ -45,6 +45,7 @@ public sealed partial class DiscoveryAgent
     private readonly DiscoveryDiagnostics _diagnostics;
     private readonly TrackedCfpRechecks? _rechecks;
     private readonly TimeProvider _timeProvider;
+    private readonly IOperationsApiClient? _reviews;
 
     public DiscoveryAgent(
         IChatClient chat,
@@ -53,7 +54,7 @@ public sealed partial class DiscoveryAgent
         IOptions<DiscoveryOptions> options,
         IOptions<SearchOptions> searchOptions,
         ILogger<DiscoveryAgent> logger, DiscoveryDiagnostics? diagnostics = null, TrackedCfpRechecks? rechecks = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null, IOperationsApiClient? reviews = null)
     {
         _chat = chat;
         _api = api;
@@ -64,6 +65,7 @@ public sealed partial class DiscoveryAgent
         _diagnostics = diagnostics ?? new DiscoveryDiagnostics();
         _rechecks = rechecks;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _reviews = reviews;
     }
 
     public async Task<DiscoveryRunReport> RunAsync(CancellationToken ct = default)
@@ -83,6 +85,9 @@ public sealed partial class DiscoveryAgent
         var decidedBy = $"{_options.AgentName}-{_options.AgentVersion}";
         var now = _timeProvider.GetUtcNow();
         var sourceMetrics = new DiscoverySourceMetrics();
+        IReadOnlyList<SeriesForecast> forecasts = [];
+        var reviews = _reviews is null ? null : new EditionReviewQueue(_reviews, now);
+        if (reviews is not null) await reviews.LoadAsync(ct);
         IReadOnlyList<EventRecord>? inventory = null;
         if (_rechecks is not null && _options.MaxCfpRechecksPerRun > 0 && _options.MaxTargetsPerRun > 0)
         {
@@ -93,8 +98,9 @@ public sealed partial class DiscoveryAgent
                 inventory = board.Select(OpportunityMapping.Project).ToArray();
                 // A search lead cannot stand in for an edition-bound recheck or take its extraction slot.
                 var baselinePages = candidates.Where(c => c.Page is not null && c.DiscoveredVia is null).Select(c => c.Url);
+                forecasts = await _rechecks.ForecastAsync(board, _options, now, _diagnostics, ct);
                 var targets = await _rechecks.FetchAsync(board, baselinePages, now,
-                    Math.Min(_options.MaxCfpRechecksPerRun, _options.MaxTargetsPerRun), _diagnostics, ct);
+                    Math.Min(_options.MaxCfpRechecksPerRun, _options.MaxTargetsPerRun), _diagnostics, ct, forecasts);
                 coverage[nameof(TrackedCfpRechecks)] = targets.Count;
                 candidates.InsertRange(0, targets);
             }
@@ -132,6 +138,11 @@ public sealed partial class DiscoveryAgent
         {
             var sourceName = candidate.Source.ToString();
             bySource[sourceName] = bySource.GetValueOrDefault(sourceName) + 1;
+            if (reviews is not null && await reviews.AlreadyReviewedAsync(candidate, ct))
+            {
+                Drop("edition_already_reviewed");
+                continue;
+            }
 
             // Structured feeds arrive pre-extracted (no LLM); raw pages are extracted here.
             ExtractedEvent extracted;
@@ -202,19 +213,39 @@ public sealed partial class DiscoveryAgent
                 }
                 schedule = SessionizeGroupsSource.DescribeSchedule(groupPage, now) ?? new CfpSeriesSchedule(null, false);
             }
+            if (candidate.Recheck?.Forecast is { } forecast)
+            {
+                var verified = VerifySeriesPage(forecast, extracted, candidate.Page!, now);
+                if (verified is null)
+                {
+                    Drop("recheck_unconfirmed");
+                    continue;
+                }
+                extracted = verified;
+            }
             var edition = schedule is null ? EditionResolver.Resolve(extracted.Edition(candidate.Url), existing.Values)
                 : ResolveGroupCall(extracted, candidate.Url, existing.Values);
+            if (reviews is not null && edition.Kind == EditionMatchKind.New
+                && EditionReviewQueue.Overlaps(extracted, existing.Values) is { Length: > 0 } overlaps)
+                edition = new(EditionMatchKind.NeedsReview, null, overlaps);
             if (edition.Kind == EditionMatchKind.NeedsReview)
             {
                 Drop("edition_needs_review");
-                _diagnostics.Add("discovery", "edition_needs_review");
+                if (reviews is null) _diagnostics.Add("discovery", "edition_needs_review");
+                else
+                {
+                    var proposal = Reconcile(null, extracted, "review", candidate.Source, now, decidedBy,
+                        candidate.DiscoveredVia, page: candidate.Page, sourceUrl: candidate.Url, listingUrl: candidate.ListingUrl,
+                        seriesSchedule: schedule).Upsert;
+                    await reviews.ObserveAsync(candidate, extracted, edition.Candidates, proposal, ct);
+                }
                 continue;
             }
             var slug = edition.Slug!;
             var current = edition.Candidates.SingleOrDefault();
 
             var floor = candidate.Page?.MinConfidence ?? MinConfidence;
-            if (candidate.Recheck is { } target)
+            if (candidate.Recheck is { Forecast: null } target)
             {
                 var observed = ObserveCfp(extracted, candidate.Page, now);
                 if (observed?.IsOrganizerSource != true || extracted.Confidence < floor ||
@@ -303,7 +334,7 @@ public sealed partial class DiscoveryAgent
             Dropped = dropped,
             ShortlistSkips = new Dictionary<string, int>(_diagnostics.ShortlistSkips, StringComparer.Ordinal),
             CandidatesBySource = bySource,
-            SourceMetrics = sourceMetrics.Metrics,
+            SourceMetrics = new Dictionary<string, long>(sourceMetrics.Metrics) { ["pending edition reviews"] = reviews?.Pending ?? 0 },
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
             UsageComplete = usageComplete,
@@ -321,7 +352,10 @@ public sealed partial class DiscoveryAgent
             "Discovery run complete. {Changed} changed, {Quarantined} quarantined from {Candidates} candidates. Tokens={Tokens}, searchQueries={Queries}.",
             changed.Count, quarantined.Count, candidates.Count, funnel.TotalTokens, funnel.SearchQueries);
 
-        return new DiscoveryRunReport(changed, quarantined, funnel, _diagnostics.Snapshot(), coverage);
+        return new DiscoveryRunReport(changed, quarantined, funnel, _diagnostics.Snapshot(), coverage)
+        {
+            MissingSeries = SeriesForecast.Missing(forecasts, existing.Values, now),
+        };
     }
 
     internal static EditionResolution ResolveGroupCall(ExtractedEvent extracted, string page, IEnumerable<EventRecord> records)
@@ -333,6 +367,17 @@ public sealed partial class DiscoveryAgent
             || row.EventType is EventType.UserGroup or EventType.CommunityChapter && row.EventDateStart is null && row.EventDateEnd is null))
             return new(EditionMatchKind.Matched, row.Slug, matches);
         return new(EditionMatchKind.NeedsReview, null, matches);
+    }
+
+    internal static ExtractedEvent? VerifySeriesPage(SeriesForecast forecast, ExtractedEvent extracted, SourcePage page, DateTimeOffset now)
+    {
+        if (extracted.Confidence < (page.MinConfidence ?? MinConfidence) ||
+            !IsTargetEdition(forecast.Prior, extracted, forecast.Year) ||
+            ObserveCfp(extracted, page, now) is not { IsOrganizerSource: true } evidence) return null;
+        // A predicted URL is not evidence. The fetched page must identify the actual edition.
+        if (!forecast.IdentifiedOnPage(extracted, page.Content)) return null;
+        var supported = SearchDeadlineEvidence.SupportedCutoff(evidence);
+        return extracted with { CfpDeadline = supported.Deadline, DeadlinePrecision = supported.DeadlinePrecision };
     }
 
     private static bool IsTargetEdition(EventRecord source, ExtractedEvent extracted, int targetYear)
