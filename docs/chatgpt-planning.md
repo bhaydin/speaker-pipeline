@@ -29,6 +29,24 @@ readable and detailed evidence is null. A planned engagement remains planned unt
 An earlier delivery, abstract, eligible status or linked deck cannot establish that the
 current version or a demonstration is ready. Keep source details in the private planning session.
 
+## Version and format readiness
+
+Use `get_talk_readiness` with the exact catalog talk and version, proposed format,
+duration in minutes and relevant asset revisions. An absent assessment is unknown.
+If the checked assets change, inspect the prior evidence and reassess before reuse.
+Use the returned `previousAssessmentId` as `historyId` for an earlier assessment.
+
+Use `assess_talk_readiness` only on an explicit owner assessment. Include the
+generation from the read and the current assessment ETag for a revision. Keep
+content preparation, demonstration validation, rehearsal and completed delivery
+distinct. Record the tested environment and dependencies for each successful
+demo. Include a basis and uncertainty with any effort estimate.
+
+Link recordings and lessons only to confirmed completed deliveries of the
+specified talk version. Keep the original provenance, date, audience context
+and whether the lesson was inferred. A readiness assessment never records a
+submission or changes scoring eligibility.
+
 ## Talk registration and submission history
 
 Use `register_talk` after the owner resolves which existing identity to map or

@@ -13,6 +13,32 @@ observed catalog generation. Previously reviewed aliases retain precedence.
 Titles are search hints. Version and submission identity come from explicit
 references. Registration and mapping do not change either source repository.
 
+## Owner readiness assessments
+
+The owner-only `GET` and `POST /v1/planning/talks/readiness` routes use the
+Operations table. The private `planning-readiness` partition holds one
+assessment per catalog talk ID, version ID, normalized format and duration.
+The row key hashes these four fields. An asset revision is compared on read so
+a changed asset exposes the earlier assessment with a review warning.
+The effective state becomes unknown if the version, delivery evidence or
+source material no longer matches. Unrelated generation changes leave saved
+assessments available. Unassessed formats and versions start unknown.
+
+Create with `If-None-Match: *` or revise with the observed `If-Match`. Include
+the observed catalog generation and a matching command key in the header and
+body. Each committed entry records the authenticated actor, time, assessment
+scope, evidence, generation and request fingerprint. Before conditional
+replacement, preserve its immutable predecessor in the private
+`planning-readiness-history` partition, keyed by scope and command key hash.
+Repeating an identical command returns its original receipt. Access earlier
+records one at a time through the previous assessment ID.
+
+Use catalog delivery IDs for recordings and contextual lessons. The owner
+must confirm the version actually delivered. Planned, cancelled and unresolved
+deliveries cannot establish delivery evidence. The catalog is the single
+delivery history. Both assessment partitions are outside the generic
+operations API and remain independent of catalog imports.
+
 ## Configuration and rollout
 
 The API owns the `Catalog` Azure Table (`Storage:CatalogTableName` overrides the

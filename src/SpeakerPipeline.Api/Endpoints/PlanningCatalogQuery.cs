@@ -74,7 +74,7 @@ internal sealed record PlanningCatalogQuery(string? Text, string? TalkId, string
             legacy = linked.Skip(Offset).Take(Limit).Select(t => new { t.Slug, t.CanonicalTitle, t.Retired, t.LengthMinutes, t.Format, t.DeckUrl, t.Lane, t.ETag }),
             legacyTotal = linked.Length, legacyNextOffset = (long)Offset + Limit < linked.Length ? Offset + Limit : (int?)null,
             evidence = talk is null ? null : Evidence(catalog!, talk),
-            readiness = "unknown"
+            readiness = "unknown", readinessLookup = "get_talk_readiness"
         };
     }
 
