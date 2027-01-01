@@ -43,9 +43,9 @@ internal sealed partial record SeriesForecast(string Id, EventRecord Prior, int 
         var cutoff = evidence.Deadline;
         // Site history, sponsor credits and legal footers can contain unrelated years.
         // Check titles and call language even outside the extracted quote.
-        content = CopyrightYears().Replace(content, " ");
+        content = HistoricalCredits().Replace(content, " ");
         var series = EditionToken().Replace(Prior.Name, "").Trim();
-        foreach (var section in content.Split(['.', '!', '?', '\n', '|', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var section in content.Split(['.', '!', '?', '\n', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             var start = string.IsNullOrEmpty(quote) ? -1 : section.IndexOf(quote, StringComparison.OrdinalIgnoreCase);
             if (start < 0 && section.Length > 4 && !EditionOrCall().IsMatch(section) &&
@@ -65,10 +65,10 @@ internal sealed partial record SeriesForecast(string Id, EventRecord Prior, int 
     [GeneratedRegex(@"(?<!\d)(?:19|20)\d{2}(?!\d)")]
     private static partial Regex EditionToken();
 
-    [GeneratedRegex(@"(?:\bcopyright|©|\(c\))\s*\d{4}(?:\s*[-–—]\s*\d{4})?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CopyrightYears();
+    [GeneratedRegex(@"(?:\bcopyright|©|\(c\)|\b(?:founded|established)(?:\s+in)?|\b(?:partners?|sponsors?)\s+since)\s*\d{4}(?:\s*[-–—]\s*\d{4})?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HistoricalCredits();
 
-    [GeneratedRegex(@"\b(?:archiv(?:e[ds]?|ing)|editions?|conference|summit|forum|cfps?|calls?|proposals?|submissions?|speakers?|deadlines?|submit|apply|applications?|closes?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:archiv(?:e[ds]?|ing)|editions?|conference|summit|forum|program(?:me)?s?|cfps?|calls?|proposals?|submissions?|speakers?|deadlines?|submit|apply|applications?|closes?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EditionOrCall();
 
     public bool IdentifiedOnPage(ExtractedEvent extracted, string content)

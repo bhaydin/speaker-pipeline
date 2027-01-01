@@ -44,7 +44,9 @@ public sealed partial class StandingOpportunitySource(HttpClient http)
                 continue;
             }
             if (!seen.Add(url)) continue;
-            var matches = board.Where(row => EditionResolver.PageKey(row.EventUrl) == url).ToArray();
+            // Attach retains the owner's primary URL and adds the reviewed organizer page as an alias.
+            var matches = board.Where(row => EditionResolver.PageKey(row.EventUrl) == url ||
+                row.EditionSourceUrls?.Any(alias => EditionResolver.PageKey(alias) == url) == true).ToArray();
             if (matches.Any(row => row.DoNotResurface || paused.Contains(row.Slug))) continue;
             if (matches is [var current] && current.IsStanding && current.ReviewBy is { } due
                 && current.ReviewCadenceDays == target.ReviewCadenceDays)

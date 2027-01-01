@@ -170,6 +170,15 @@ public partial class DiscoveryAgentTests
         await source.FetchAsync(options, [], new HashSet<string>(), SeriesNow, 0, new(), default);
         await source.FetchAsync(options, [existing], new HashSet<string> { existing.Slug }, SeriesNow, 1, new(), default);
         await source.FetchAsync(options, [existing with { DoNotResurface = true }], new HashSet<string>(), SeriesNow, 1, new(), default);
+        var attached = existing with
+        {
+            EventUrl = "https://alder.example.test/", EditionSourceUrls = [Alder.OrganizerUrl + "?utm_source=feed"],
+            Route = Alder.Route, Kind = Alder.Kind, ReviewCadenceDays = 60,
+        };
+        await source.FetchAsync(options, [attached], new HashSet<string> { attached.Slug }, SeriesNow, 1, new(), default);
+        await source.FetchAsync(options, [attached with { DoNotResurface = true }], new HashSet<string>(), SeriesNow, 1, new(), default);
+        var later = attached with { ReviewBy = DateOnly.FromDateTime(SeriesNow.UtcDateTime).AddDays(5) };
+        await source.FetchAsync(options, [later], new HashSet<string>(), SeriesNow, 1, new(), default);
         Assert.Empty(handler.Paths);
         var result = await source.FetchAsync(options, [], new HashSet<string>(), SeriesNow, 1, new(), default);
         Assert.Equal(1, result.Attempts);
