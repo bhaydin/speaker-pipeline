@@ -55,6 +55,10 @@ catalog history, submissions or owner placement.
 The owner planning API stores each package under the Operations kind
 `planning-proposals-<edition slug hash>` with the package ID as row key.
 The head contains an ordered index of actions and the latest command.
+The same conditional write maintains `CurrentRevision` and `Approved`.
+Page by package ID with a partition and row-key range query that projects
+summary columns only. Read at most ten results plus one lookahead. Only
+legacy heads on the returned page need a point read of the private payload.
 Superseded commands are immutable rows in `planning-proposal-history`.
 Each command records the actor, time, revision, event name and a fingerprint
 for replay. Only commands reachable from the conditionally saved head form

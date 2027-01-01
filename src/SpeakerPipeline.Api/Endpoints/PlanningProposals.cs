@@ -63,43 +63,71 @@ internal static class PlanningProposals
         package.Steps.FirstOrDefault(s => s.Revision == revision && s.Action == "Draft") ?? throw new KeyNotFoundException();
 
     // Approval is scoped to a historical revision. Later drafts cannot change what it authorized.
-    internal static async Task ValidateSubmissionAsync(string slug, PlanningSubmissionRequest request,
-        IOperationsRepository store, CancellationToken ct)
+    internal sealed class SubmissionValidator(IProposalRepository store) : IPlanningProposalValidator
     {
-        if (request.Lineage?.ProposalRevision is not { } reference) return;
-        if (reference.StartsWith("external:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(reference[9..])) return;
-        var parts = reference.Split(':');
-        if (parts is not ["approved", _, _] || !int.TryParse(parts[2], System.Globalization.NumberStyles.None,
-            System.Globalization.CultureInfo.InvariantCulture, out var revision) || revision <= 0)
-            throw new ArgumentException("Use approved:<package>:<revision> or external:<owner reference>.");
-        var (package, _) = await GetAsync(slug, parts[1], store, ct);
-        if (!package.Approved(revision)) throw new ArgumentException("The exact revision must have an owner approval.");
-        var draft = (await EntryAsync(package, DraftStep(package, revision), store, ct)).Command.Draft!;
-        if (draft.Copy is not { } copy || copy.Title != request.TalkTitleUsed || copy.Abstract != request.AbstractUsed ||
-            !(draft.Candidates.Any(c => c.TalkSlug == request.TalkSlug ||
-                c.CatalogTalkId is not null && c.CatalogTalkId == request.Lineage.CatalogTalkId) ||
-              draft.Candidates.All(c => !string.IsNullOrWhiteSpace(c.ProvisionalConcept) && c.TalkSlug is null && c.CatalogTalkId is null)))
-            throw new ArgumentException("The submitted talk and copy must match this approved revision.");
+        public async Task ValidateAsync(string eventSlug, PlanningSubmissionRequest request, string resolvedSlug,
+            string? mappedCatalogId, CancellationToken ct)
+        {
+            if (request.Lineage is not { } lineage) return;
+            var reference = lineage.ProposalRevision;
+            if (reference is null || reference.StartsWith("external:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(reference[9..]))
+            {
+                if (lineage.ProvisionalCandidate is not null)
+                    throw new ArgumentException("A provisional selection requires an approved proposal revision.");
+                return;
+            }
+            var parts = reference.Split(':');
+            if (parts is not ["approved", _, _] || !int.TryParse(parts[2], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var revision) || revision <= 0)
+                throw new ArgumentException("Use approved:<package>:<revision> or external:<owner reference>.");
+            var (package, _) = await GetAsync(eventSlug, parts[1], store, ct);
+            if (!package.Approved(revision)) throw new ArgumentException("The exact revision must have an owner approval.");
+            var draft = (await EntryAsync(package, DraftStep(package, revision), store, ct)).Command.Draft!;
+            if (draft.Copy is not { } copy || copy.Title != request.TalkTitleUsed || copy.Abstract != request.AbstractUsed ||
+                lineage.FormSelections is { } values && values != copy.PublicFormValues ||
+                lineage.PrivateFormSelections is { } privateValues && privateValues != draft.PrivateFormValues)
+                throw new ArgumentException("The submitted copy and form selections must match this approved revision.");
+
+            // A one-based position binds the recorded talk to an immutable provisional candidate, never to a later draft.
+            if (lineage.ProvisionalCandidate is { } position)
+            {
+                if (position < 1 || position > draft.Candidates.Length || draft.Candidates[position - 1].ProvisionalConcept is null)
+                    throw new ArgumentException("Select a provisional candidate on this approved revision.");
+                return;
+            }
+            if (!draft.Candidates.Any(c => c.TalkSlug == resolvedSlug || c.CatalogTalkId is not null && c.CatalogTalkId == mappedCatalogId)
+                && !draft.Candidates.All(c => c.ProvisionalConcept is not null))
+                throw new ArgumentException("Choose an approved talk or explicitly select the provisional candidate it represents.");
+        }
     }
 
     private static async Task<IResult> ReadAsync(string slug, string? packageId, int? revision, int? offset, int? limit,
-        IOperationsRepository store, CancellationToken ct)
+        string? afterPackageId, IProposalRepository store, CancellationToken ct)
     {
         var start = offset ?? 0;
         var count = limit ?? 5;
         if (start < 0 || count is < 1 or > 10) return Results.BadRequest();
         if (packageId is null)
         {
-            if (revision.HasValue) return Results.BadRequest();
-            var list = await store.ListAsync(Partition(slug), DateTimeOffset.UnixEpoch, ct);
-            return Results.Ok(new { total = list.Count, items = list.OrderByDescending(x => x.Document.UpdatedUtc)
-                .ThenBy(x => x.Document.Id, StringComparer.Ordinal).Skip(start).Take(count).Select(row =>
+            if (revision.HasValue || start != 0 || afterPackageId is not null && !ValidId(afterPackageId)) return Results.BadRequest();
+            var partition = Partition(slug);
+            var page = await store.ListProposalSummariesAsync(partition, afterPackageId, count, ct);
+            var items = new List<ProposalSummary>();
+            foreach (var summary in page.Items)
+            {
+                if (summary.CurrentRevision.HasValue && summary.Approved.HasValue) items.Add(summary);
+                else
                 {
-                    var p = Decode<Package>(row);
-                    return new { packageId = row.Document.Id, p.CurrentRevision, approved = p.Approved(p.CurrentRevision),
-                        row.Document.UpdatedUtc, eTag = row.Version };
-                }) });
+                    // Legacy heads get projected on their next write. Only point-read those on this page.
+                    var row = await store.GetAsync(partition, summary.PackageId, ct) ?? throw new KeyNotFoundException();
+                    var legacy = Decode<Package>(row);
+                    items.Add(new(summary.PackageId, legacy.CurrentRevision, legacy.Approved(legacy.CurrentRevision),
+                        row.Document.UpdatedUtc, row.Version));
+                }
+            }
+            return Results.Ok(new ProposalSummaryPage(items, page.NextAfterPackageId));
         }
+        if (afterPackageId is not null) return Results.BadRequest();
         var (package, version) = await GetAsync(slug, packageId, store, ct);
         var number = revision ?? package.CurrentRevision;
         var draft = await EntryAsync(package, DraftStep(package, number), store, ct);
@@ -117,7 +145,7 @@ internal static class PlanningProposals
     }
 
     private static async Task<IResult> BriefAsync(string slug, string packageId, int revision, string? scope,
-        IOperationsRepository store, CancellationToken ct)
+        IProposalRepository store, CancellationToken ct)
     {
         if (scope is not (null or "Public" or "Reviewer")) return Results.BadRequest();
         var (package, _) = await GetAsync(slug, packageId, store, ct);
@@ -131,7 +159,7 @@ internal static class PlanningProposals
     }
 
     private static async Task<IResult> SaveAsync(string slug, ProposalCommand request, HttpContext context,
-        IOperationsRepository store, IOpportunityRepository opportunities, TimeProvider clock, CancellationToken ct)
+        IProposalRepository store, IOpportunityRepository opportunities, TimeProvider clock, CancellationToken ct)
     {
         if (!ValidId(request.PackageId) || request.Action is not ("Draft" or "Feedback" or "Decide" or "Approve"))
             throw new ArgumentException("Choose a package ID and a single proposal action.");
@@ -164,7 +192,8 @@ internal static class PlanningProposals
         // Persist the previous committed entry before replacing the head. The index only exposes committed history.
         if (current is not null)
             await store.SaveAsync(new(History, current.Steps[^1].Id, JsonSerializer.Serialize(current.Latest, Json), current.Latest.AtUtc), null, ct);
-        var saved = await store.SaveAsync(new(partition, request.PackageId, payload, now), row?.Version, ct);
+        var saved = await store.SaveProposalAsync(new(partition, request.PackageId, payload, now),
+            package.CurrentRevision, package.Approved(package.CurrentRevision), row?.Version, ct);
         if (saved is not null) return Receipt(step);
         var (winner, _) = await GetAsync(slug, request.PackageId, store, ct);
         var replay = winner.Steps.FirstOrDefault(s => s.Id == id);

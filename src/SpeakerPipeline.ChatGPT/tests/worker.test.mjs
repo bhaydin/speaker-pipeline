@@ -518,6 +518,17 @@ test("private package edits and public brief reads use separate, owner-scoped ro
   assert.equal(requests[3].url.pathname, "/v1/planning/opportunities/edition/proposals/brief");
   assert.equal(requests[3].url.searchParams.get("scope"), "Reviewer");
   assert.equal(requests[3].init.body, undefined);
+    await invoke("get_proposals", { slug: identity.slug, afterPackageId: identity.packageId, limit: 2 });
+    assert.equal(requests[4].url.searchParams.get("afterPackageId"), identity.packageId);
+    assert.equal(requests[4].url.searchParams.get("limit"), "2");
+    const lineage = { proposalRevision: "approved:package:1", provisionalCandidate: 1,
+      formSelections: "30 minutes", privateFormSelections: "Private contact" };
+    const submission = { slug: identity.slug, talkSlug: "registered", status: "Submitted", etag: "version",
+      talkTitleUsed: "Title", abstractUsed: "Abstract", submittedOnUtc: "2026-10-01", lineage };
+    await invoke("record_submission", submission);
+    assert.deepEqual(JSON.parse(requests[5].init.body).lineage, lineage);
+    assert.equal((await invoke("record_submission", { ...submission, lineage: { ...lineage, provisionalCandidate: 0 } })).isError, true);
+    assert.equal(requests.length, 6);
 });
 
 test("disconnect during account verification prevents an old callback from linking again", async t => {

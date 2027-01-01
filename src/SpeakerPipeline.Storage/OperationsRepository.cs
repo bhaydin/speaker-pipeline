@@ -10,13 +10,14 @@ public static class OperationsStorageRegistration
 {
     public static IServiceCollection AddPipelineOperations(this IServiceCollection services, IConfiguration configuration)
     {
-        services.AddSingleton<IOperationsRepository>(sp => new OperationsRepository(
+        services.AddSingleton<IProposalRepository>(sp => new OperationsRepository(
             sp.GetRequiredService<TableServiceClient>().GetTableClient(configuration["Storage:OperationsTableName"] ?? "Operations")));
+        services.AddSingleton<IOperationsRepository>(sp => sp.GetRequiredService<IProposalRepository>());
         return services;
     }
 }
 
-internal sealed class OperationsRepository(TableClient table) : IOperationsRepository
+internal sealed class OperationsRepository(TableClient table) : IProposalRepository
 {
     public async Task<VersionedOperation?> GetAsync(string kind, string id, CancellationToken ct = default)
     {
@@ -24,13 +25,26 @@ internal sealed class OperationsRepository(TableClient table) : IOperationsRepos
         return result.HasValue ? Read(result.Value!) : null;
     }
 
-    public async Task<VersionedOperation?> SaveAsync(OperationDocument document, string? expectedVersion = null, CancellationToken ct = default)
+    public Task<VersionedOperation?> SaveAsync(OperationDocument document, string? expectedVersion = null, CancellationToken ct = default) =>
+        WriteAsync(document, expectedVersion, null, null, ct);
+
+    public Task<VersionedOperation?> SaveProposalAsync(OperationDocument document, int revision, bool approved,
+        string? expectedVersion, CancellationToken ct) => WriteAsync(document, expectedVersion, revision, approved, ct);
+
+    private async Task<VersionedOperation?> WriteAsync(OperationDocument document, string? expectedVersion,
+        int? revision, bool? approved, CancellationToken ct)
     {
         var entity = new TableEntity(document.Kind, document.Id)
         {
             ["Payload"] = document.Payload,
             ["UpdatedUtc"] = document.UpdatedUtc,
         };
+        // Update the projection under the same conditional write and ETag as the private head.
+        if (revision.HasValue)
+        {
+            entity["CurrentRevision"] = revision;
+            entity["Approved"] = approved;
+        }
         try
         {
             var response = expectedVersion is null
@@ -40,6 +54,23 @@ internal sealed class OperationsRepository(TableClient table) : IOperationsRepos
                 ?? throw new InvalidOperationException("Operation write returned no version."));
         }
         catch (RequestFailedException ex) when (ex.Status is 409 or 412) { return null; }
+    }
+
+    public async Task<ProposalSummaryPage> ListProposalSummariesAsync(string kind, string? afterPackageId, int limit, CancellationToken ct)
+    {
+        if (limit is < 1 or > 10) throw new ArgumentOutOfRangeException(nameof(limit));
+        var filter = afterPackageId is null
+            ? TableClient.CreateQueryFilter($"PartitionKey eq {kind}")
+            : TableClient.CreateQueryFilter($"PartitionKey eq {kind} and RowKey gt {afterPackageId}");
+        var items = new List<ProposalSummary>(limit);
+        await foreach (var row in table.QueryAsync<TableEntity>(filter, maxPerPage: limit + 1,
+            select: ["RowKey", "Timestamp", "UpdatedUtc", "CurrentRevision", "Approved"], cancellationToken: ct))
+        {
+            if (items.Count == limit) return new(items, items[^1].PackageId);
+            items.Add(new(row.RowKey, row.GetInt32("CurrentRevision"), row.GetBoolean("Approved"),
+                row.GetDateTimeOffset("UpdatedUtc") ?? DateTimeOffset.MinValue, row.ETag.ToString()));
+        }
+        return new(items, null);
     }
 
     public async Task<IReadOnlyList<VersionedOperation>> ListAsync(string kind, DateTimeOffset since, CancellationToken ct = default)

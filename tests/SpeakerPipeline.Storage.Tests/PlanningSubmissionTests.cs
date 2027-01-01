@@ -12,6 +12,20 @@ public sealed class PlanningSubmissionTests
         public override DateTimeOffset GetUtcNow() => new(2026, 12, 15, 9, 0, 0, TimeSpan.Zero);
     }
 
+    private sealed class ProposalProbe : IPlanningProposalValidator
+    {
+        public int Calls { get; private set; }
+        public Task ValidateAsync(string eventSlug, PlanningSubmissionRequest request, string resolvedSlug,
+            string? mappedCatalogId, CancellationToken ct)
+        {
+            Assert.Null(request.ExpectedSubmissionETag);
+            Assert.Equal("rivers", resolvedSlug);
+            Assert.Equal("river-history", mappedCatalogId);
+            Calls++;
+            return Task.CompletedTask;
+        }
+    }
+
     [MaintenanceAzuriteFact]
     public async Task Planning_creates_and_maps_once_and_preserves_distinct_confirmed_proposals()
     {
@@ -97,10 +111,12 @@ public sealed class PlanningSubmissionTests
             Assert.Equal(2, (await talks.GetAllAsync()).Count);
             var board = new OpportunityRepository(opportunities, clock);
             var records = new SubmissionRepository(submissions, NullLogger<SubmissionRepository>.Instance);
-            var service = new PlanningSubmissionService(opportunities, submissions, board, records, talks, catalog, clock);
+            var proposals = new ProposalProbe();
+            var service = new PlanningSubmissionService(opportunities, submissions, board, records, talks, catalog, clock, proposals);
             var edition = await board.UpsertFactsAsync(new() { Slug = "fictional", Name = "Fictional",
                 Category = EventCategory.Monitor, Priority = Priority.Medium, EventType = EventType.Conference });
-            var lineage = new SubmissionLineage("river-history", "first", snapshot.GenerationId, "proposal-a", "Workshop, 45 min", "Date", "Receipt");
+            var lineage = new SubmissionLineage("river-history", "first", snapshot.GenerationId, "approved:proposal-a:1", "Workshop, 45 min",
+                "Date", "Receipt", PrivateFormSelections: "Private contact", ProvisionalCandidate: 1);
             var first = new PlanningSubmissionRequest { SubmissionId = "a", IdempotencyKey = "a", TalkSlug = "river-history",
                 Status = SubmissionStatus.Submitted, TalkTitleUsed = "River history", AbstractUsed = "Exact proposal",
                 SubmittedOnUtc = clock.GetUtcNow().UtcDateTime.Date, Lineage = lineage };
@@ -108,16 +124,19 @@ public sealed class PlanningSubmissionTests
             var saved = await service.RecordAsync(edition.Slug, first, edition.ETag, "owner");
             var remaining = await service.ReconcileAsync(edition.Slug, ["a", "b"], default);
             Assert.Equal(["b"], remaining.Missing);
-            var second = first with { SubmissionId = "b", IdempotencyKey = "b", Lineage = lineage with { ProposalRevision = "proposal-b" } };
+            var second = first with { SubmissionId = "b", IdempotencyKey = "b", Lineage = lineage with { ProposalRevision = "approved:proposal-b:1" } };
             var racing = new PlanningSubmissionService(opportunities, submissions, board, new ChangeDuringReconcile(records,
                 () => service.RecordAsync(edition.Slug, second, remaining.ETag, "owner")), talks, catalog, clock);
             await Assert.ThrowsAsync<OpportunityConflictException>(() => racing.ReconcileAsync(edition.Slug, ["a", "b"], default));
             var savedSecond = await service.RecordAsync(edition.Slug, second, remaining.ETag, "owner");
             Assert.Empty((await service.ReconcileAsync(edition.Slug, ["a", "b"], default)).Missing);
             var outcome = first with { IdempotencyKey = "update-a", ExpectedSubmissionETag = saved.Submission.ETag,
-                TalkSlug = "rivers", Status = SubmissionStatus.Accepted, Lineage = null };
+                TalkSlug = "rivers", Status = SubmissionStatus.Accepted, TalkTitleUsed = null, AbstractUsed = null };
             await Assert.ThrowsAsync<ArgumentException>(() => service.RecordAsync(edition.Slug, outcome with { Lineage = second.Lineage }, savedSecond.Opportunity.ETag, "owner"));
             var accepted = await service.RecordAsync(edition.Slug, outcome, savedSecond.Opportunity.ETag, "owner");
+            Assert.Equal(2, proposals.Calls);
+            Assert.Equal(first.TalkTitleUsed, accepted.Submission.TalkTitleUsed);
+            Assert.Equal(first.AbstractUsed, accepted.Submission.AbstractUsed);
             Assert.Equal(lineage, accepted.Submission.Lineage);
             await Assert.ThrowsAsync<OpportunityConflictException>(() => records.UpsertAsync(saved.Submission with { Notes = "Stale reminder" }));
             await Assert.ThrowsAsync<OpportunityConflictException>(() => records.UpsertAsync(accepted.Submission with { ETag = null, Notes = "Blind edit" }));
