@@ -92,7 +92,7 @@ internal static partial class SeriesCalendar
 
         void Add(EventRecord row, int previousYear, int? revisitYear, TrackedSeries? configured, CatalogDelivery? delivery)
         {
-            var year = revisitYear ?? previousYear + 1;
+            var year = revisitYear ?? Math.Max(previousYear + 1, now.Year);
             if (year < now.Year || year <= previousYear || year > 2099) return;
             var call = configured?.Calls.Where(c => c.EditionYear > 1900 && c.EditionYear <= previousYear &&
                     c.OpenedUtc.Year > 1900 && c.OpenedUtc <= c.ClosedUtc && c.ClosedUtc.Year <= c.EditionYear)
