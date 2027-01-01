@@ -90,10 +90,14 @@ public class ScoringRubricContextTests
     }
 
     [Fact]
-    public void Prep_counts_are_always_shown()
+    public void Prep_counts_only_describe_the_candidate_month()
     {
-        var prompt = ScoringRubric.BuildUserPrompt(Candidate, [], Context());
-        Assert.Contains("NewTopic preps in flight: 1 this month, 0 next", prompt);
+        var context = Context() with { NewTopicPrepsNextMonth = 2 };
+        string Prompt(DateTimeOffset? start) => ScoringRubric.BuildUserPrompt(Candidate with { EventDateStart = start, CfpDeadline = null }, [], context);
+        Assert.Contains("NewTopic preps in flight: 1 in 2027-03", Prompt(Anchor.AddMonths(-2)));
+        Assert.Contains("NewTopic preps in flight: 2 in 2027-04", Prompt(Anchor.AddMonths(-1)));
+        Assert.DoesNotContain("NewTopic preps in flight", Prompt(Anchor));
+        Assert.DoesNotContain("NewTopic preps in flight", Prompt(null));
     }
 
     // --- C1: conflict flags in the context block -----------------------------

@@ -79,6 +79,21 @@ public sealed class NotificationOutboxTests
     }
 
     [Fact]
+    public async Task Recovered_daily_score_never_resends_or_reopens_a_completed_delivery()
+    {
+        var store = new MemoryOperations(); var clock = new Clock();
+        var outbox = new NotificationOutbox(store, new DeliveryCoordinator(store, clock), clock);
+        var lane = new Lane(NotificationChannel.Telegram);
+        const string key = "daily-score-fixture:Telegram:0";
+        Assert.Equal("Sent", (await outbox.DeliverAsync(key, lane, Part("0", "first"), default)).Status);
+        clock.Advance(TimeSpan.FromDays(1));
+        Assert.Equal("Completed", (await outbox.DeliverAsync(key, lane, Part("0", "retry"), default)).Status);
+        Assert.Single(lane.Attempts);
+        Assert.Equal(1, lane.Repairs);
+        Assert.Equal(1, OperationState.Read<OutboxEntry>(Assert.Single(await store.ListAsync("outbox", DateTimeOffset.MinValue)))!.Attempts);
+    }
+
+    [Fact]
     public async Task Known_sent_receipt_repairs_interaction_binding_without_sending_again()
     {
         var store = new MemoryOperations(); var clock = new Clock();

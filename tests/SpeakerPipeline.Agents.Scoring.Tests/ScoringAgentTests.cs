@@ -179,6 +179,7 @@ internal sealed class FakeApiClient : ISpeakerPipelineApiClient
 {
     public List<EventRecord> Candidates { get; } = [];
     public List<ScoringDecision> Posted { get; } = [];
+    public PipelineContext Context { get; init; } = PipelineContext.Empty;
 
     public Task<IReadOnlyList<EventRecord>> GetEventsAsync(IReadOnlyList<EventCategory>? categories = null, TimeSpan? deadlineWindow = null, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<EventRecord>>([]);
@@ -191,7 +192,7 @@ internal sealed class FakeApiClient : ISpeakerPipelineApiClient
     public Task<TalkRecord> UpsertTalkAsync(TalkRecord record, CancellationToken ct = default) => Task.FromResult(record);
     public Task<IReadOnlyList<EventRecord>> GetScoringCandidatesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<EventRecord>>([.. Candidates]);
     public Task PostScoringDecisionAsync(ScoringDecision decision, CancellationToken ct = default) { Posted.Add(decision); return Task.CompletedTask; }
-    public Task<PipelineContext> GetPipelineContextAsync(CancellationToken ct = default) => Task.FromResult(PipelineContext.Empty);
+    public Task<PipelineContext> GetPipelineContextAsync(CancellationToken ct = default) => Task.FromResult(Context);
     public Task<IReadOnlyList<TopicRecord>> GetTopicsAsync(TopicStage? stage = null, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<TopicRecord>>([]);
     public Task<TopicRecord?> GetTopicAsync(string topicId, CancellationToken ct = default) => Task.FromResult<TopicRecord?>(null);
     public Task<TopicRecord> UpsertTopicAsync(TopicRecord record, CancellationToken ct = default) => Task.FromResult(record);

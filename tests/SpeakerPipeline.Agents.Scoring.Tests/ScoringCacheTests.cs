@@ -45,6 +45,30 @@ public sealed class ScoringCacheTests
     }
 
     [Fact]
+    public void Calendar_only_invalidates_affected_windows_and_preparation_months()
+    {
+        var now = new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        var before = new PipelineContext { AsOfUtc = now, NewTopicPrepsThisMonth = 3, NewTopicPrepsNextMonth = 2 };
+        var after = new PipelineContext { AsOfUtc = now.AddDays(1), NewTopicPrepsThisMonth = 2, NewTopicPrepsNextMonth = 4 };
+        var future = Event with { EventDateStart = now.AddMonths(2), CfpDeadline = null };
+        Assert.Equal(Input(future, before).Fingerprint, Input(future, after with { NewTopicPrepsNextMonth = 0 }).Fingerprint);
+        var far = Event with { EventDateStart = now.AddMonths(6), CfpDeadline = now.AddDays(30) };
+        var undated = far with { EventDateStart = null, CfpDeadline = null };
+        var near = far with { EventDateStart = now.AddDays(14), CfpDeadline = now.AddDays(10) };
+
+        foreach (var candidate in new[] { far, near, undated })
+            Assert.Equal(Input(candidate, before).Fingerprint, Input(candidate, after).Fingerprint);
+
+        var morePreps = after with { NewTopicPrepsThisMonth = 3 };
+        Assert.NotEqual(Input(near, after).Fingerprint, Input(near, morePreps).Fingerprint);
+        Assert.Equal(Input(far, after).Fingerprint, Input(far, morePreps).Fingerprint);
+        var busy = after with { Committed = [new("commitment", "Commitment", now.AddDays(12), null, EffortClass.NewTopic)] };
+        Assert.NotEqual(Input(near, after).Fingerprint, Input(near, busy).Fingerprint);
+        Assert.Equal(Input(far, after).Fingerprint, Input(far, busy).Fingerprint);
+        Assert.Equal(Input(undated, after).Fingerprint, Input(undated, busy).Fingerprint);
+    }
+
+    [Fact]
     public void Unrelated_feedback_does_not_fill_slots_or_change_other_candidates()
     {
         var unrelated = Feedback("other", "Gardening Summit 2027", "Horticulture", "gardening");
@@ -114,12 +138,106 @@ public sealed class ScoringCacheTests
         Assert.Contains("\"PreviouslyDeliveredAtEventSeries\":true", after.Prompt, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Active_deadlines_and_owner_priority_win_over_expired_and_unranked_rows()
+    {
+        var api = new FakeApiClient { Context = new() { AsOfUtc = Now } };
+        api.Candidates.AddRange([
+            Event with { Slug = "expired", CfpDeadline = Now.AddDays(-1) },
+            Event with { Slug = "closed", CfpStatus = CfpStatus.Closed, CfpDeadline = Now.AddDays(1) },
+            Event with { Slug = "a-unranked", CfpDeadline = Now.AddDays(14) },
+            Event with { Slug = "z-priority", CfpDeadline = Now.AddDays(14) },
+            Event with { Slug = "urgent", CfpDeadline = Now.AddDays(2) },
+            Event with { Slug = "no-deadline", CfpDeadline = null },
+        ]);
+        var opportunities = new MemoryOpportunities(api);
+        opportunities.Records["z-priority"] = opportunities.Records["z-priority"] with { OwnerPriority = 1 };
+        var scorer = new ScoringAgent(new FakeChatClient(), api, Options.Create(new ScoringAgentOptions
+        {
+            UseOpportunityState = true, MaxCandidatesPerRun = 3
+        }), NullLogger<ScoringAgent>.Instance, opportunities: opportunities);
+        var first = await scorer.RunWithReportAsync();
+        Assert.Equal(["urgent", "z-priority", "a-unranked"], first.Decisions.Select(d => d.Decision.EventSlug));
+        Assert.Equal(3, first.DeferredCandidates);
+        Assert.Equal((0, 1, 2), (first.DeferredUrgent, first.DeferredOther, first.DeferredInactive));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Inactive_allowance_limits_expired_and_model_passes_but_never_queues_owner_declines(int allowance)
+    {
+        var api = new FakeApiClient { Context = new() { AsOfUtc = Now } };
+        api.Candidates.AddRange([
+            Event with { Slug = "expired", CfpDeadline = Now },
+            Event with { Slug = "past", CfpDeadline = null, EventDateStart = Now.AddDays(-1) },
+            Event with { Slug = "model-pass" },
+            Event with { Slug = "owner-decline" },
+            Event with { Slug = "suppressed" },
+        ]);
+        var opportunities = new MemoryOpportunities(api);
+        opportunities.Records["model-pass"] = opportunities.Records["model-pass"] with { SystemVerdict = Recommendation.Pass };
+        opportunities.Records["owner-decline"] = opportunities.Records["owner-decline"] with { UserStatus = OpportunityStatus.NotPursuing };
+        opportunities.Records["suppressed"] = opportunities.Records["suppressed"] with { DoNotResurface = true };
+        var scorer = new ScoringAgent(new FakeChatClient(), api, Options.Create(new ScoringAgentOptions
+        {
+            UseOpportunityState = true, MaxInactiveCandidatesPerRun = allowance
+        }), NullLogger<ScoringAgent>.Instance, opportunities: opportunities);
+        var daily = await scorer.RunWithReportAsync(daily: true);
+        Assert.Empty(daily.Decisions);
+        Assert.Equal(3, daily.DeferredInactive);
+        var full = await scorer.RunWithReportAsync();
+        Assert.Equal(allowance, full.Decisions.Count);
+        Assert.Equal(3 - allowance, full.DeferredInactive);
+        Assert.All(full.Decisions, d => Assert.Contains(d.Decision.EventSlug, new[] { "expired", "past", "model-pass" }));
+    }
+
+    [Fact]
+    public async Task Daily_scores_changed_urgent_then_new_distant_and_undated_within_budget()
+    {
+        var api = new FakeApiClient { Context = new() { AsOfUtc = Now } };
+        api.Candidates.AddRange([
+            Event with { Slug = "due", CfpDeadline = Now.AddDays(60) },
+            Event with { Slug = "later", CfpDeadline = Now.AddDays(61) },
+            Event with { Slug = "new", CfpDeadline = Now.AddDays(90) },
+            Event with { Slug = "undated", CfpDeadline = null },
+        ]);
+        var opportunities = new MemoryOpportunities(api);
+        var chat = new FakeChatClient();
+        var scorer = new ScoringAgent(chat, api, Options.Create(new ScoringAgentOptions
+        {
+            UseOpportunityState = true, MaxCompletionTokensPerRun = 8192
+        }), NullLogger<ScoringAgent>.Instance, opportunities: opportunities);
+        var first = await scorer.RunWithReportAsync();
+        Assert.Equal(["due", "later"], first.Decisions.Select(d => d.Decision.EventSlug));
+        foreach (var i in new[] { 0, 1 })
+        {
+            api.Candidates[i] = api.Candidates[i] with { ScoringInputRevision = 2 };
+            var slug = api.Candidates[i].Slug;
+            opportunities.Records[slug] = opportunities.Records[slug] with { ScoringInputRevision = 2 };
+        }
+        var daily = await scorer.RunWithReportAsync(daily: true);
+        Assert.Equal(["due", "new"], daily.Decisions.Select(d => d.Decision.EventSlug));
+        Assert.Equal(2, daily.DeferredOther);
+        Assert.Equal("InputBudgetReached", Assert.Single(daily.Errors).Code);
+        Assert.Equal(8192, daily.BudgetedCompletionTokens);
+        var next = await scorer.RunWithReportAsync(daily: true);
+        Assert.Equal("undated", Assert.Single(next.Decisions).Decision.EventSlug);
+        Assert.Equal(1, next.DeferredOther);
+        Assert.Empty((await scorer.RunWithReportAsync(daily: true)).Decisions);
+        Assert.Equal("later", Assert.Single((await scorer.RunWithReportAsync()).Decisions).Decision.EventSlug);
+        Assert.Equal(6, chat.CapturedMessages.Count);
+        Assert.Equal([false, false, true, true, true, false], opportunities.DailyFlags);
+    }
+
     [Theory]
     [InlineData(3, 81920, 3, 2)]
     [InlineData(20, 8192, 2, 2)]
     public async Task Filtering_before_cap_and_budget_makes_later_candidates_progress(int cap, int completionBudget, int firstCount, int secondCount)
     {
-        var api = new FakeApiClient();
+        var api = new FakeApiClient { Context = new() { AsOfUtc = Now } };
         api.Candidates.AddRange(Enumerable.Range(0, 5).Select(i => Event with { Slug = $"event-{i}", CfpDeadline = Now.AddDays(30 + i) }));
         var opportunities = new MemoryOpportunities(api);
         var chat = new FakeChatClient();
@@ -179,6 +297,7 @@ public sealed class ScoringCacheTests
 
     private sealed class MemoryOpportunities(FakeApiClient api) : IOpportunityApiClient
     {
+        public List<bool> DailyFlags { get; } = [];
         public Dictionary<string, OpportunityRecord> Records { get; } = api.Candidates.ToDictionary(e => e.Slug, e => new OpportunityRecord { Event = e, ETag = e.ETag! });
         public Task<IReadOnlyList<OpportunityRecord>> GetOpportunitiesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityRecord>>(Records.Values.ToArray());
         public Task<OpportunityRecord?> GetOpportunityAsync(string slug, CancellationToken ct = default) => Task.FromResult(Records.GetValueOrDefault(slug));
@@ -186,6 +305,7 @@ public sealed class ScoringCacheTests
         public Task<IReadOnlyList<OpportunityHistoryEntry>> GetOpportunityHistoryAsync(string slug, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityHistoryEntry>>([]);
         public Task<OpportunityRecord> PostOpportunityDecisionAsync(OpportunityScoringRequest request, CancellationToken ct = default)
         {
+            DailyFlags.Add(request.DailyPass);
             var updated = Records[request.Decision.EventSlug] with { LatestDecision = request.Decision, SystemVerdict = request.Decision.Recommendation };
             Records[updated.Slug] = updated;
             return Task.FromResult(updated);

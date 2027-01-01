@@ -11,6 +11,24 @@ Use the **Speaker Pipeline — Dashboard** to manage opportunities, review CFP d
 
 During release, compare `PIPELINE_ORIGIN` with the production App Service hostname and `SITE_ORIGIN` with the Site's published URL. Configure the API's server-side `Dashboard__IntegrationOrigin` with that same Site origin. Supply exact HTTPS origins without a trailing slash. Keep deployment-specific URLs in runtime configuration. Only the verified dashboard owner receives the private Site link.
 
+## Talk evidence for planning
+
+Use `list_talks` for existing submission slugs. The read-only `get_talk_evidence` tool uses
+`GET /v1/planning/talks/evidence` with the same delegated owner authorization.
+Search by `text` for a current or previous title, ID or slug. A catalog talk can have
+zero or several legacy slugs. Ask the owner to resolve ambiguity before recording a submission.
+
+Supply one exact `talkId` or `talkSlug` for details. Check the catalog generation and
+`checkedAtUtc` across pages. Restart if the generation changes. The default page size
+is 10, with a maximum `limit` of 20. Use `offset` to continue matches or each detail
+collection (versions, deliveries and linked public artifacts) at its `nextOffset`.
+The current version is first. Source revisions describe the material checked at sync.
+
+Treat missing evidence as unknown. If the catalog is unavailable, legacy identities remain
+readable and detailed evidence is null. A planned engagement remains planned until verified.
+An earlier delivery, abstract, eligible status or linked deck cannot establish that the
+current version or a demonstration is ready. Keep source details in the private planning session.
+
 ## Hosting and identity
 
 Personal Pro supports read/fetch on externally hosted custom MCP connections. A private Site can publish a plugin with write tools. This release uses the Site for the transport and the existing Azure API and discovery Function for all business operations. The older Azure Functions MCP adapter remains usable locally. [Site-hosted plugins](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) · [Custom connections](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)

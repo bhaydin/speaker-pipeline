@@ -45,6 +45,7 @@ internal static class PlanningEndpoints
         });
         group.MapGet("/talks", async (ITalkRepository talks, CancellationToken ct) =>
             (await talks.GetAllAsync(ct)).Select(t => new { t.Slug, t.CanonicalTitle, t.CatalogTalkId, t.Retired }));
+        group.MapGet("/talks/evidence", PlanningCatalogQuery.ReadAsync);
         group.MapPost("/opportunities/{slug}/actions", async (string slug, OpportunityActionRequest action, HttpContext context, IOpportunityRepository repo, CancellationToken ct) =>
         {
             if (!Conditional(context, action.IdempotencyKey, out var version)) return Results.StatusCode(428);

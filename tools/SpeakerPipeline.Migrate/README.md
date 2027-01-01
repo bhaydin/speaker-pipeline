@@ -102,7 +102,7 @@ dotnet run --project tools/SpeakerPipeline.Migrate -- recompute --api $api --sou
 The report contains before/after context, exact changed scoring prompts and their
 hashes, and review dispositions. It uses the same pure context assembler,
 conflict evaluator, and scoring rubric as the application. This captures both
-nearby commitments and global monthly preparation counts. Retained record changes
+nearby commitments and applicable monthly preparation counts. Retained record changes
 beyond the exact placeholder deck removal stop the comparison; a changing
 baseline cannot be attributed to cleanup safely.
 

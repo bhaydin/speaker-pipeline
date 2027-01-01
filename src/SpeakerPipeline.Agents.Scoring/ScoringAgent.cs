@@ -60,7 +60,17 @@ public sealed class ScoringAgent
     public async Task<IReadOnlyList<ScoredVerdict>> RunAsync(CancellationToken ct = default)
         => (await RunWithReportAsync(ct)).Decisions;
 
-    public async Task<ScoringRunReport> RunWithReportAsync(CancellationToken ct = default)
+    private enum Tier { Urgent, Other, Inactive }
+
+    private static Tier Classify(EventRecord ev, OpportunityRecord? prior, DateTimeOffset now)
+    {
+        if (DeadlineCoverage.IsPast(ev, now) ||
+            prior?.Status == OpportunityStatus.NotPursuing || ev.Category == EventCategory.Pass)
+            return Tier.Inactive;
+        return ev.CfpDeadline <= now.AddDays(60) ? Tier.Urgent : Tier.Other;
+    }
+
+    public async Task<ScoringRunReport> RunWithReportAsync(CancellationToken ct = default, bool daily = false)
     {
         using var runActivity = ActivitySource.StartActivity("scoring-agent.run");
         runActivity?.SetTag("agent.name", _options.AgentName);
@@ -84,7 +94,9 @@ public sealed class ScoringAgent
         }
         if (_options.UseOpportunityState && _opportunities is null) throw new InvalidOperationException("Opportunity scoring requires IOpportunityApiClient.");
         var feedback = !_options.UseOpportunityState ? [] : await _opportunities!.GetOpportunityFeedbackAsync(50, ct);
-        var opportunityStates = !_options.UseOpportunityState ? [] : await _opportunities!.GetOpportunitiesAsync(ct);
+        var opportunityStates = _options.UseOpportunityState
+            ? (await _opportunities!.GetOpportunitiesAsync(ct)).ToDictionary(o => o.Slug, StringComparer.Ordinal)
+            : null;
 
         // One context assembly per run — the scorer windows it per candidate.
         var context = await _api.GetPipelineContextAsync(ct);
@@ -92,24 +104,41 @@ public sealed class ScoringAgent
         runActivity?.SetTag("context.blackouts", context.Blackouts.Count);
 
         var errors = new List<ScoringRunError>();
-        var pending = new List<(EventRecord Event, OpportunityRecord? Prior, ScoringInput Input)>();
+        var now = context.AsOfUtc == default ? DateTimeOffset.UtcNow : context.AsOfUtc;
+        var pending = new List<(EventRecord Event, OpportunityRecord? Prior, ScoringInput Input, Tier Tier)>();
+        var deferred = new Dictionary<Tier, int> { [Tier.Urgent] = 0, [Tier.Other] = 0, [Tier.Inactive] = 0 };
         var cached = 0;
         foreach (var ev in candidates)
         {
+            var prior = opportunityStates?.GetValueOrDefault(ev.Slug);
+            // Owner placement may have changed between the candidate and opportunity reads.
+            if (ev.DoNotResurface || (prior is not null && !DeadlineCoverage.IsEligible(prior) && !DeadlineCoverage.CanReconsider(prior)))
+                continue;
+            var tier = Classify(ev, prior, now);
+            deferred[tier]++;
             try
             {
-                var prior = opportunityStates.FirstOrDefault(o => o.Slug == ev.Slug);
                 var input = ScoringInput.Prepare(ev, talks, context, catalog, feedback, _options);
-                if (prior?.LatestDecision?.InputFingerprint == input.Fingerprint) { cached++; continue; }
-                pending.Add((ev, prior, input));
+                if (prior is not null && DeadlineCoverage.IsCurrent(prior) && prior.LatestDecision?.InputFingerprint == input.Fingerprint)
+                {
+                    cached++;
+                    deferred[tier]--;
+                    continue;
+                }
+                var neverScored = prior is null ? string.IsNullOrWhiteSpace(ev.DecidedByAgent) : prior.LatestDecision is null;
+                if (!daily || tier == Tier.Urgent || (tier == Tier.Other && neverScored))
+                    pending.Add((ev, prior, input, tier));
             }
             catch (ScoringBudgetException) { errors.Add(new(ev.Slug, "CandidateInputTooLarge")); }
         }
-        // Cache before the cap: unchanged early deadlines cannot starve later candidates. Oldest changed
-        // decisions follow never-scored opportunities, so a budget-limited run advances on the next run.
-        var capped = pending.OrderBy(p => p.Prior?.LatestDecision is null ? 0 : 1)
-            .ThenBy(p => p.Prior?.LatestDecision?.DecidedAtUtc ?? DateTimeOffset.MinValue)
+        // Remove cache hits before applying either cap. Inactive records can use only spare capacity.
+        var ordered = pending.OrderBy(p => p.Tier)
+            .ThenBy(p => p.Tier == Tier.Urgent ? p.Event.CfpDeadline : p.Prior?.LatestDecision?.DecidedAtUtc)
+            .ThenBy(p => p.Prior?.OwnerPriority ?? int.MaxValue)
             .ThenBy(p => p.Event.CfpDeadline ?? DateTimeOffset.MaxValue).ThenBy(p => p.Event.Slug, StringComparer.Ordinal)
+            .ToArray();
+        var capped = ordered.Where(p => p.Tier != Tier.Inactive)
+            .Concat(ordered.Where(p => p.Tier == Tier.Inactive).Take(_options.MaxInactiveCandidatesPerRun))
             .Take(_options.MaxCandidatesPerRun).ToArray();
         runActivity?.SetTag("candidates.count", capped.Length);
         runActivity?.SetTag("candidates.cached", cached);
@@ -124,8 +153,10 @@ public sealed class ScoringAgent
                 // Capture the prior state before posting the decision overwrites it.
                 var prior = candidate.Prior;
                 var classified = prior?.SystemVerdict is { } systemVerdict ? ev with { Category = ScoringMap.ToCategory(systemVerdict) } : ev;
-                var change = ClassifyChange(classified, await ScoreThenPost(ev, talks, context, catalog, feedback, budget, candidate.Input, prior?.LatestDecision, ct)) with { Event = ev };
-                verdicts.Add(change);
+                var committed = await ScoreThenPost(ev, talks, context, catalog, feedback, budget, candidate.Input, prior?.LatestDecision, daily, ct);
+                if (committed is not null) verdicts.Add(ClassifyChange(classified, committed) with { Event = ev });
+                else cached++;
+                deferred[candidate.Tier]--;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -139,12 +170,14 @@ public sealed class ScoringAgent
         runActivity?.SetTag("decisions.count", verdicts.Count);
         runActivity?.SetTag("verdicts.changed", verdicts.Count(v => v.Change == VerdictChange.Changed));
         return new ScoringRunReport(capped.Length, verdicts, errors, budget.ReportedInputTokens, budget.ReportedCompletionTokens,
-            budget.InputTokens, budget.CompletionTokens, cached, candidates.Count - cached - verdicts.Count);
+            budget.InputTokens, budget.CompletionTokens, cached, deferred.Values.Sum(),
+            deferred[Tier.Urgent], deferred[Tier.Other], deferred[Tier.Inactive]);
     }
 
-    private async Task<ScoringDecision> ScoreThenPost(
+    private async Task<ScoringDecision?> ScoreThenPost(
         EventRecord ev, IReadOnlyList<TalkRecord> talks, PipelineContext context, CatalogSnapshot? catalog,
-        IReadOnlyList<OpportunityHistoryEntry> feedback, ScoringRunBudget budget, ScoringInput input, ScoringDecision? priorDecision, CancellationToken ct)
+        IReadOnlyList<OpportunityHistoryEntry> feedback, ScoringRunBudget budget, ScoringInput input, ScoringDecision? priorDecision,
+        bool daily, CancellationToken ct)
     {
         var decision = await ScoreCoreAsync(ev, talks, context, ct, catalog, feedback, budget, input, priorDecision);
         try
@@ -161,11 +194,17 @@ public sealed class ScoringAgent
                 ChangeReason = priorDecision is not null && priorDecision.Recommendation != Recommendation.Monitor ? ex.Message : null };
         }
         if (_options.UseOpportunityState && _opportunities is not null && !string.IsNullOrWhiteSpace(ev.ETag))
-            await _opportunities.PostOpportunityDecisionAsync(new OpportunityScoringRequest
+        {
+            var persisted = await _opportunities.PostOpportunityDecisionAsync(new OpportunityScoringRequest
             {
                 Decision = decision, ExpectedETag = ev.ETag, ScoringInputRevision = ev.ScoringInputRevision,
-                IdempotencyKey = $"score-{ev.Slug}-{ev.ScoringInputRevision}-{decision.DecidedAtUtc.ToUnixTimeMilliseconds()}"
+                IdempotencyKey = $"score-{Guid.NewGuid():N}", DailyPass = daily
             }, ct);
+            // A concurrent pass can win with a different verdict for the same input.
+            if (persisted.LatestDecision is not { } saved || saved.DecidedAtUtc != decision.DecidedAtUtc
+                || saved.Recommendation != decision.Recommendation || saved.Rationale != decision.Rationale) return null;
+            return saved;
+        }
         else if (_options.UseOpportunityState) throw new OpportunityConflictException("Scoring candidate is missing its concurrency token.", staleScoringInput: true);
         else await _api.PostScoringDecisionAsync(decision, ct);
         return decision;
@@ -375,5 +414,6 @@ public sealed record ScoredVerdict(ScoringDecision Decision, EventCategory Prior
 public sealed record ScoringRunError(string EventSlug, string Code);
 public sealed record ScoringRunReport(int CandidatesConsidered, IReadOnlyList<ScoredVerdict> Decisions, IReadOnlyList<ScoringRunError> Errors,
     long InputTokens = 0, long CompletionTokens = 0, long BudgetedInputTokens = 0, long BudgetedCompletionTokens = 0,
-    int CachedCandidates = 0, int DeferredCandidates = 0);
+    int CachedCandidates = 0, int DeferredCandidates = 0,
+    int DeferredUrgent = 0, int DeferredOther = 0, int DeferredInactive = 0);
 public sealed class ScoringBudgetException() : Exception("Scoring input exceeds the configured character budget.");

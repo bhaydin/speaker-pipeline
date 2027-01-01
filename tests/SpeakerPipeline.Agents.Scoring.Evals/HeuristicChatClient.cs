@@ -62,7 +62,7 @@ internal sealed class HeuristicChatClient : IChatClient
         // Congestion/conflict signals come from the pipeline-context block, not Notes.
         // A confirmed "Known conflicts" flag (C1) is decisive on its own.
         var blackoutConflict = c.BlackoutNearby || c.FamilyConflictFlag;
-        var congested = c.CommittedNearby || c.NewTopicPrepsThisMonth >= 2 || c.PrepConflictFlag;
+        var congested = c.CommittedNearby || c.NewTopicPrepsInCandidateMonth >= 2 || c.PrepConflictFlag;
         var noFormalCfp = notes.Contains("no public cfp", StringComparison.Ordinal)
                          || notes.Contains("schedule speakers directly", StringComparison.Ordinal)
                          || notes.Contains("organizers schedule directly", StringComparison.Ordinal);
@@ -242,7 +242,7 @@ internal sealed record PromptContext
     // Parsed from the pipeline-context block (already windowed to this candidate).
     public bool CommittedNearby { get; init; }
     public bool BlackoutNearby { get; init; }
-    public int NewTopicPrepsThisMonth { get; init; }
+    public int NewTopicPrepsInCandidateMonth { get; init; }
     public bool FamilyConflictFlag { get; init; }
     public bool PrepConflictFlag { get; init; }
     public bool CurrentEventUnavailable { get; init; }
@@ -301,7 +301,7 @@ internal static class PromptParser
             Notes = Get("Notes:") ?? string.Empty,
             CommittedNearby = HasEntries(committedRaw),
             BlackoutNearby = HasEntries(blackoutRaw),
-            NewTopicPrepsThisMonth = LeadingInt(prepRaw),
+            NewTopicPrepsInCandidateMonth = LeadingInt(prepRaw),
             FamilyConflictFlag = conflictsRaw.Contains("family", StringComparison.OrdinalIgnoreCase),
             PrepConflictFlag = conflictsRaw.Contains("prep", StringComparison.OrdinalIgnoreCase),
             CurrentEventUnavailable = HasCurrentEventUnavailability(userPrompt),

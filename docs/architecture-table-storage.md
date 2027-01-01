@@ -53,6 +53,14 @@ Payloads larger than a Table string property are stored in numbered chunks; read
 also accept the original single-property encoding. Notes, decision history and command
 results are never truncated to fit a property.
 
+An optional `DailyNotice` in the current opportunity JSON stores the decision ID
+and prior category for a new or changed actionable daily score. The verdict,
+history, receipt and notice commit together. A later daily snapshot can recover
+the alert even when scoring hits its cache. The existing delivery key is stable
+per edition and decision, with completion tracked separately for each outbox
+part. A superseding verdict replaces or clears the notice. Weekly scoring and
+older commands omit the default `DailyPass` flag from their request fingerprint.
+
 `UserStatus` is nullable: new records follow the system verdict until explicitly
 moved. Human or migration-pinned placements survive later model verdicts. Automatic
 Pass/Skip map to NotPursuing without suppression; explicit Drop sets Dropped and

@@ -12,12 +12,25 @@ public static class OpportunitySnapshotDigest
     {
         var eligible = snapshot.Select(o => (Opportunity: o, Verdict: OpportunityNotificationPolicy.SnapshotVerdict(o, now))).ToArray();
         var groups = new List<NotificationGroup>();
+        var stableItems = new List<object>();
         foreach (var verdict in new[] { Recommendation.SubmitNow, Recommendation.Outreach })
         {
             var items = eligible.Where(o => o.Verdict == verdict)
                 .OrderBy(o => o.Opportunity.Event.CfpDeadline ?? DateTimeOffset.MaxValue)
                 .ThenBy(o => o.Opportunity.Event.Name, StringComparer.Ordinal)
-                .Select(o => Item(o.Opportunity, verdict, changes.GetValueOrDefault(o.Opportunity.Slug), now)).ToArray();
+                .ThenBy(o => o.Opportunity.Slug, StringComparer.Ordinal)
+                .Select(o =>
+                {
+                    var item = Item(o.Opportunity, verdict, null, now);
+                    var record = o.Opportunity;
+                    stableItems.Add(new { verdict, item.Id, item.Name, item.Url, record.UserStatus, record.Event.CfpDeadline,
+                        record.Event.EventDateStart, record.Event.EventDateEnd, record.Event.Location, record.Event.Format,
+                        talks = record.LatestDecision?.MatchedTalks.Select(t => t.Title).ToArray() ?? [],
+                        why = new[] { record.LatestDecision?.FitRationale, record.LatestDecision?.Rationale, record.Event.NextAction }
+                            .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "Awaiting scoring rationale." });
+                    return changes.TryGetValue(o.Opportunity.Slug, out var change)
+                        ? Item(o.Opportunity, verdict, change, now) : item;
+                }).ToArray();
             if (items.Length > 0) groups.Add(new(verdict.ToString(), items));
         }
         var monitor = eligible.Count(o => o.Verdict == Recommendation.Monitor);
@@ -27,7 +40,7 @@ public static class OpportunitySnapshotDigest
             HtmlBody = groups.Count == 0 ? "<p>No actionable recommendations this week.</p>" : "",
             Groups = groups,
             DeliveryKey = $"snapshot-{PipelineHealth.WeekKey(now)}-" + OperationState.Key(System.Text.Json.JsonSerializer.Serialize(
-                new { Monitor = monitor, Groups = groups.Select(g => new { g.Title, Items = g.Items.Select(i => new { i.Id, i.Name, i.Url, i.Detail, i.Actions }) }) })),
+                new { Monitor = monitor, Items = stableItems })),
         };
     }
 

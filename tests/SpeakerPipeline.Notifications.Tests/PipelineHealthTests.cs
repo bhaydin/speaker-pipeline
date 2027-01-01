@@ -6,6 +6,23 @@ namespace SpeakerPipeline.Notifications.Tests;
 public sealed class PipelineHealthTests
 {
     [Fact]
+    public async Task Coverage_leads_health_and_is_never_added_across_runs()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var store = new MemoryOperations();
+        foreach (var age in new[] { 1, 2 })
+        {
+            var at = now.AddDays(-age);
+            var run = new AgentRunRecord { RunId = age.ToString(), Agent = "scoring", StartedUtc = at, CompletedUtc = at,
+                Metrics = new DeadlineCoverage(10, age, 0, 4, 3).Metrics() };
+            await store.SaveAsync(OperationState.Document("runs", run.RunId, run, at));
+        }
+        var rows = (await new PipelineHealth(store, new FixedTime(now)).BuildAsync(default)).Groups.Single().Items;
+        Assert.Contains("1 without a current decision", rows.First().Detail);
+        Assert.DoesNotContain(DeadlineCoverage.DueKey, rows.Single(r => r.Id == "weekly-totals").Detail);
+    }
+
+    [Fact]
     public void Cost_requires_explicit_deployment_rates_and_complete_actual_usage()
     {
         var options = new NotificationOptions { ModelPricing = new() { ["deployment"] = new()

@@ -32,15 +32,16 @@ public sealed class RecomputeTests
     }
 
     [Fact]
-    public void Global_monthly_load_change_marks_even_undated_candidate_as_affected()
+    public void Monthly_load_change_only_affects_candidates_in_the_preparation_window()
     {
         var removed = Event("fictional", EventCategory.SubmitNow, Clock.AddDays(10));
         var candidate = Event("undated", EventCategory.Monitor, null);
+        var dated = Event("dated", EventCategory.Monitor, Clock.AddDays(12));
         var talk = Talk() with { ReusabilityScore = 1 };
-        var (report, repairs) = RecomputePreview.Build(Snapshot([removed, candidate], talk), Snapshot([candidate], talk), Api, Clock, 28, 2);
+        var (report, repairs) = RecomputePreview.Build(Snapshot([removed, candidate, dated], talk), Snapshot([candidate, dated], talk), Api, Clock, 28, 2);
         Assert.Equal(1, report.BeforeContext.NewTopicPrepsThisMonth);
         Assert.Equal(0, report.AfterContext.NewTopicPrepsThisMonth);
-        Assert.Equal("undated", Assert.Single(report.ScoringChanges).EventSlug);
+        Assert.Equal("dated", Assert.Single(report.ScoringChanges).EventSlug);
         Assert.Empty(repairs.Plan.Changes);
     }
 

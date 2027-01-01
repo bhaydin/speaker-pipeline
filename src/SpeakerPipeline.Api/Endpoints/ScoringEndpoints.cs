@@ -38,7 +38,8 @@ public static class ScoringEndpoints
         if (config.GetValue<bool>("Storage:OpportunitiesEnabled"))
         {
             var opportunities = await services.GetRequiredService<IOpportunityRepository>().GetAllAsync(ct);
-            return Results.Ok(opportunities.Where(o => !o.DoNotResurface && o.RecordedSubmissionStatus is not (SubmissionStatus.Submitted or SubmissionStatus.InReview or SubmissionStatus.Accepted) && o.Status is OpportunityStatus.New or OpportunityStatus.Monitor or OpportunityStatus.Outreach or OpportunityStatus.SubmitNow or OpportunityStatus.Drafting or OpportunityStatus.NotPursuing)
+            // A model Pass/Skip can change with new evidence. An owner decline remains the owner's choice.
+            return Results.Ok(opportunities.Where(o => DeadlineCoverage.IsEligible(o) || DeadlineCoverage.CanReconsider(o))
                 .Select(OpportunityMapping.Project).OrderBy(e => e.CfpDeadline ?? DateTimeOffset.MaxValue).ToArray());
         }
         var byCategory = await events.GetByCategoryAsync(CandidateCategories, ct);
