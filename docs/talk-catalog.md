@@ -20,9 +20,16 @@ Operations table. The private `planning-readiness` partition holds one
 assessment per catalog talk ID, version ID, normalized format and duration.
 The row key hashes these four fields. An asset revision is compared on read so
 a changed asset exposes the earlier assessment with a review warning.
-The effective state becomes unknown if the version, delivery evidence or
-source material no longer matches. Unrelated generation changes leave saved
+The catalog tracks the latest Markdown and linked slide file hashes separately
+from the original title and abstract version. The assessment becomes unknown
+and needs review when the body or a PDF linked to the assessed delivery changes.
+Missing or invalid talk metadata also requires review. A short description alone
+still permits a concept assessment. Unrelated repository changes leave saved
 assessments available. Unassessed formats and versions start unknown.
+
+`versionAvailable` reports whether the catalog still contains the talk and
+version. If a linked delivery is removed, cancelled or awaiting review, the
+assessment needs review even when the version remains available.
 
 Create with `If-None-Match: *` or revise with the observed `If-Match`. Include
 the observed catalog generation and a matching command key in the header and

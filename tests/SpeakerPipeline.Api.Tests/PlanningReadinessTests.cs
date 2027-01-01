@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using SpeakerPipeline.Api.Auth;
+using SpeakerPipeline.Catalog;
 using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Api.Tests;
@@ -15,15 +16,12 @@ public sealed class PlanningReadinessTests
     private const string Route = "/v1/planning/talks/readiness";
     private const string ScopeQuery = Route + "?talkId=river&versionId=first&format=Workshop&durationMinutes=30&assetRevision=demo-a";
 
-    [Fact]
-    public async Task Scoped_assessments_survive_resync_and_retries_but_never_transfer_to_other_material()
+    private static HttpClient CreateClient(TestWebApplicationFactory root, MemoryStore store, string? owner = null)
     {
-        var store = new MemoryStore();
-        var owner = Guid.NewGuid().ToString();
+        owner ??= Guid.NewGuid().ToString();
         var tenant = Guid.NewGuid().ToString();
         var client = Guid.NewGuid().ToString();
-        await using var root = new TestWebApplicationFactory();
-        await using var factory = root.WithWebHostBuilder(builder => builder
+        var factory = root.WithWebHostBuilder(builder => builder
             .UseSetting("Planning:Enabled", "true").UseSetting("Storage:OpportunitiesEnabled", "true")
             .UseSetting("Catalog:Enabled", "true").UseSetting("Planning:Audience", Guid.NewGuid().ToString())
             .UseSetting("Planning:ClientId", client).UseSetting("Dashboard:TenantId", tenant).UseSetting("Dashboard:OwnerObjectId", owner)
@@ -44,20 +42,38 @@ public sealed class PlanningReadinessTests
                     };
                 });
             }));
-        using var http = factory.CreateClient();
-        var scope = new { talkId = "river", versionId = "first", format = "Workshop", durationMinutes = 30, assetRevision = "demo-a" };
-        var concept = new { state = "Concept", assessedOn = "2025-06-01", ownerAttestation = "Proposal only", contentPrepared = false };
-        async Task<HttpStatusCode> Write(string key, object facts, string? etag = null, string generation = "original")
+        var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "owner");
+        return http;
+    }
+
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient http, string key, object facts,
+        string? etag = null, string generation = "original", string versionId = "first")
+    {
+        var scope = new { talkId = "river", versionId, format = "Workshop", durationMinutes = 30, assetRevision = "demo-a" };
+        using var request = new HttpRequestMessage(HttpMethod.Post, Route)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, Route)
-            {
-                Content = JsonContent.Create(new { scope, facts, idempotencyKey = key, expectedGenerationId = generation })
-            };
-            request.Headers.Add("Idempotency-Key", key);
-            request.Headers.TryAddWithoutValidation(etag is null ? "If-None-Match" : "If-Match", etag ?? "*");
-            using var response = await http.SendAsync(request);
+            Content = JsonContent.Create(new { scope, facts, idempotencyKey = key, expectedGenerationId = generation })
+        };
+        request.Headers.Add("Idempotency-Key", key);
+        request.Headers.TryAddWithoutValidation(etag is null ? "If-None-Match" : "If-Match", etag ?? "*");
+        return await http.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task Scoped_assessments_survive_resync_and_retries_but_never_transfer_to_other_material()
+    {
+        var store = new MemoryStore();
+        var owner = Guid.NewGuid().ToString();
+        await using var root = new TestWebApplicationFactory();
+        using var http = CreateClient(root, store, owner);
+        var concept = new { state = "Concept", assessedOn = "2025-06-01", ownerAttestation = "Proposal only", contentPrepared = false };
+        async Task<HttpStatusCode> Write(string key, object facts, string? etag = null)
+        {
+            using var response = await SendAsync(http, key, facts, etag);
             return response.StatusCode;
         }
+        http.DefaultRequestHeaders.Authorization = null;
         Assert.Equal(HttpStatusCode.Unauthorized, await Write("initial", concept));
         http.DefaultRequestHeaders.Authorization = new("Bearer", "dev");
         Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/v1/operations/planning-readiness")).StatusCode);
@@ -99,22 +115,153 @@ public sealed class PlanningReadinessTests
         Assert.True((await http.GetFromJsonAsync<JsonElement>(ScopeQuery)).GetProperty("reviewNeeded").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("Prepared", "revised demo", "slides-a")]
+    [InlineData("Delivered", "revised demo", "slides-a")]
+    [InlineData("Delivered", "original demo", "slides-b")]
+    public async Task Resync_checks_current_material_independently_of_version_provenance(string state, string demo, string slides)
+    {
+        static CatalogSnapshot Build(CatalogSnapshot previous, string head, string body, string deck)
+        {
+            var text = "## Abstract\nA detailed introduction to rivers and their ecosystems.\n## Demo\n" + body;
+            return CatalogBuilder.Build(new("private", head, [
+                new("talks/river/talk.yaml", "metadata", "id: river\ntitle: River"),
+                new("talks/river/content/talk.md", CatalogBuilder.ContentHash(text), text),
+                new("engagements/forum/engagement.yaml", "event",
+                    "id: forum\nevent: Forum\ntalk_id: river\ndate: 2025-05-11\nstatus: completed\nslides_url: https://example.org/2025/River/deck.pdf")
+            ]), new("public", head, [new("2025/River/deck.pdf", deck, null), new("other/deck.pdf", head, null)]),
+                previous, new Dictionary<string, CatalogExtraction>(), DateTimeOffset.UtcNow);
+        }
+        var original = Build(new(), "first", "original demo", "slides-a");
+        var version = Assert.Single(original.Versions);
+        var store = new MemoryStore { Snapshot = original };
+        await using var root = new TestWebApplicationFactory();
+        using var http = CreateClient(root, store);
+        var facts = new { state, assessedOn = "2025-06-01", ownerAttestation = "Original demo",
+            deliveryId = state == "Delivered" ? "forum" : null, deliveryVersionConfirmed = state == "Delivered" };
+        using var saved = await SendAsync(http, "initial", facts, generation: original.GenerationId, versionId: version.VersionId);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var query = ScopeQuery.Replace("first", version.VersionId);
+        store.Snapshot = Build(original, "unrelated", "original demo", "slides-a");
+        Assert.Equal(state, (await http.GetFromJsonAsync<JsonElement>(query)).GetProperty("state").GetString());
+
+        store.Snapshot = Build(store.Snapshot, "changed", demo, slides);
+        Assert.Equal(version, Assert.Single(store.Snapshot.Versions));
+        Assert.Equal("metadata", Assert.Single(store.Snapshot.Talks).Source.ContentHash);
+        var result = await http.GetFromJsonAsync<JsonElement>(query);
+        Assert.True(result.GetProperty("versionAvailable").GetBoolean());
+        Assert.True(result.GetProperty("reviewNeeded").GetBoolean());
+        Assert.Equal("Unknown", result.GetProperty("state").GetString());
+    }
+
+    [Theory]
+    [InlineData("SourceMissing")]
+    [InlineData("InvalidTalk")]
+    public async Task Incomplete_concepts_are_valid_but_retained_metadata_requires_review(string issue)
+    {
+        var store = new MemoryStore();
+        var catalog = await store.GetAsync();
+        var talk = Assert.Single(catalog.Talks) with { NeedsReview = true };
+        store.Snapshot = catalog with { Talks = [talk], Issues = [new(issue, "unrelated", "Another talk")] };
+        await using var root = new TestWebApplicationFactory();
+        using var http = CreateClient(root, store);
+        var concept = new { state = "Concept", assessedOn = "2025-06-01", ownerAttestation = "Early idea" };
+        using var saved = await SendAsync(http, "initial", concept);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var current = await http.GetFromJsonAsync<JsonElement>(ScopeQuery);
+        Assert.Equal("Concept", current.GetProperty("state").GetString());
+
+        store.Snapshot = store.Snapshot with { Issues = [new(issue, talk.Source.Path, "Retained prior material")] };
+        var retained = await http.GetFromJsonAsync<JsonElement>(ScopeQuery);
+        Assert.True(retained.GetProperty("versionAvailable").GetBoolean());
+        Assert.True(retained.GetProperty("reviewNeeded").GetBoolean());
+        Assert.Equal("Unknown", retained.GetProperty("state").GetString());
+        using var rejected = await SendAsync(http, "replacement", concept, current.GetProperty("eTag").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("cancelled")]
+    [InlineData("review")]
+    public async Task Invalidated_delivery_evidence_does_not_hide_a_known_version(string change)
+    {
+        var store = new MemoryStore();
+        var catalog = await store.GetAsync();
+        var completed = catalog.Deliveries.Single(d => d.Status == "completed");
+        await using var root = new TestWebApplicationFactory();
+        using var http = CreateClient(root, store);
+        var facts = new { state = "Delivered", assessedOn = "2025-06-01", ownerAttestation = "Presented",
+            deliveryId = completed.DeliveryId, deliveryVersionConfirmed = true };
+        using var saved = await SendAsync(http, "initial", facts);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        store.Snapshot = catalog with
+        {
+            Deliveries = change switch
+            {
+                "missing" => [],
+                "cancelled" => [completed with { Status = "cancelled" }],
+                _ => [completed with { NeedsReview = true }]
+            }
+        };
+        var result = await http.GetFromJsonAsync<JsonElement>(ScopeQuery);
+        Assert.Equal("Unknown", result.GetProperty("state").GetString());
+        Assert.True(result.GetProperty("reviewNeeded").GetBoolean());
+        Assert.True(result.GetProperty("versionAvailable").GetBoolean());
+        store.Snapshot = catalog with { Versions = [] };
+        Assert.False((await http.GetFromJsonAsync<JsonElement>(ScopeQuery)).GetProperty("versionAvailable").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("initial", "Concept", HttpStatusCode.OK)]
+    [InlineData("initial", "Prepared", HttpStatusCode.Conflict)]
+    [InlineData("different", "Concept", HttpStatusCode.PreconditionFailed)]
+    public async Task Lost_conditional_write_checks_a_winner_already_in_history(string key, string state, HttpStatusCode expected)
+    {
+        var store = new MemoryStore();
+        await using var root = new TestWebApplicationFactory();
+        using var http = CreateClient(root, store);
+        var concept = new { state = "Concept", assessedOn = "2025-06-01", ownerAttestation = "Early idea" };
+        string? receipt = null;
+        store.BeforeCurrentSave = async () =>
+        {
+            using var winner = await SendAsync(http, "initial", concept);
+            Assert.Equal(HttpStatusCode.OK, winner.StatusCode);
+            receipt = await winner.Content.ReadAsStringAsync();
+            var current = await http.GetFromJsonAsync<JsonElement>(ScopeQuery);
+            using var next = await SendAsync(http, "next", concept with { state = "Prepared" }, current.GetProperty("eTag").GetString());
+            Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        };
+        using var retry = await SendAsync(http, key, concept with { state = state });
+        Assert.Equal(expected, retry.StatusCode);
+        if (expected == HttpStatusCode.OK) Assert.Equal(receipt, await retry.Content.ReadAsStringAsync());
+        Assert.Equal("Prepared", (await http.GetFromJsonAsync<JsonElement>(ScopeQuery)).GetProperty("state").GetString());
+    }
+
     private sealed class MemoryStore : IOperationsRepository, ICatalogRepository
     {
+        public CatalogSnapshot? Snapshot { get; set; }
+        public Func<Task>? BeforeCurrentSave { get; set; }
         public string Generation { get; set; } = "original";
         public string Hash { get; set; } = "initial";
         private readonly Dictionary<(string, string), VersionedOperation> _rows = [];
         public Task<VersionedOperation?> GetAsync(string kind, string id, CancellationToken ct) =>
             Task.FromResult(_rows.GetValueOrDefault((kind, id)));
-        public Task<VersionedOperation?> SaveAsync(OperationDocument document, string? expectedVersion, CancellationToken ct)
+        public async Task<VersionedOperation?> SaveAsync(OperationDocument document, string? expectedVersion, CancellationToken ct)
         {
+            if (document.Kind == "planning-readiness" && BeforeCurrentSave is { } before)
+            {
+                BeforeCurrentSave = null;
+                await before();
+            }
             var key = (document.Kind, document.Id);
-            if (_rows.GetValueOrDefault(key)?.Version != expectedVersion) return Task.FromResult<VersionedOperation?>(null);
-            return Task.FromResult<VersionedOperation?>(_rows[key] = new(document, Guid.NewGuid().ToString("N")));
+            if (_rows.GetValueOrDefault(key)?.Version != expectedVersion) return null;
+            return _rows[key] = new(document, Guid.NewGuid().ToString("N"));
         }
         public Task<IReadOnlyList<VersionedOperation>> ListAsync(string kind, DateTimeOffset since, CancellationToken ct) => throw new NotSupportedException();
-        public Task<CatalogSnapshot> GetAsync(CancellationToken ct)
+        public Task<CatalogSnapshot> GetAsync(CancellationToken ct = default)
         {
+            if (Snapshot is not null) return Task.FromResult(Snapshot);
             var source = new CatalogSource("synthetic", "sample", "revision", Hash);
             return Task.FromResult(new CatalogSnapshot
             {

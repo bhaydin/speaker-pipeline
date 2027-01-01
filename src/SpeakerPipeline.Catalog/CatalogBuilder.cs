@@ -102,7 +102,8 @@ public static class CatalogBuilder
                     Topics = topics.Count > 0 ? topics : cachedExtraction?.Topics ?? [], Audiences = m.List("audiences"), Formats = m.List("formats"),
                     AudienceLevel = m.Text("audience_level"),
                     Status = m.Text("status") ?? "draft", PublicationStatus = m.Text("publication", "status") ?? "private",
-                    Eligible = m.Text("status") != "retired", NeedsReview = summary.Length < 40, Source = Source(f)
+                    Eligible = m.Text("status") != "retired", NeedsReview = summary.Length < 40, Source = Source(f),
+                    MaterialHash = markdown?.BlobSha
                 });
             }
             catch (Exception ex) when (ex is FormatException or YamlDotNet.Core.YamlException or InvalidOperationException)
@@ -181,7 +182,7 @@ public static class CatalogBuilder
             var folder = string.Join('/', f.Path.Split('/').Take(2));
             var existing = deliveries.FirstOrDefault(d => d.ArtifactUrl?.Contains("/" + folder, StringComparison.OrdinalIgnoreCase) == true);
             if (existing is null) issues.Add(new("UnlinkedPublicArtifact", f.Path, "Artifact available; explicit delivery identity review required before counting it."));
-            return new CatalogArtifact(f.Path, url, existing?.DeliveryId, existing is null);
+            return new CatalogArtifact(f.Path, url, existing?.DeliveryId, existing is null, f.BlobSha);
         }).ToArray();
         return CatalogReview.ApplyOverrides(new CatalogSnapshot
         {

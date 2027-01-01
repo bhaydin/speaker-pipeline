@@ -55,26 +55,33 @@ internal static class PlanningReadiness
         var prior = row is null ? null : Decode(row);
         if (historyId is not null && prior?.Scope.Key() != id) return Results.NotFound();
         var snapshot = await catalog.GetAsync(ct);
-        var source = SourceRevision(snapshot, scope, prior?.Facts.DeliveryId);
+        var (versionAvailable, source) = SourceRevision(snapshot, scope, prior?.Facts.DeliveryId);
         var reviewNeeded = prior is not null && (source != prior.SourceRevision || prior.Scope.AssetRevision != scope.AssetRevision);
         return Results.Ok(new
         {
-            snapshot.GenerationId, versionAvailable = source is not null, reviewNeeded,
+            snapshot.GenerationId, versionAvailable, reviewNeeded,
             eTag = historyId is null ? row?.Version : null, state = reviewNeeded || historyId is not null ? "Unknown" : prior?.Facts.State ?? "Unknown",
             assessment = prior is null ? null : new { prior.Scope, prior.Facts, prior.GenerationId, prior.RecordedAtUtc,
                 prior.Actor, previousAssessmentId = prior.PreviousId }
         });
     }
 
-    private static string? SourceRevision(CatalogSnapshot snapshot, ReadinessScope scope, string? deliveryId)
+    private static (bool VersionAvailable, string? Revision) SourceRevision(CatalogSnapshot snapshot, ReadinessScope scope, string? deliveryId)
     {
         var talk = snapshot.Talks.FirstOrDefault(t => t.TalkId == scope.TalkId);
         var version = snapshot.Versions.FirstOrDefault(v => v.TalkId == scope.TalkId && v.VersionId == scope.VersionId);
+        if (talk is null || version is null) return (false, null);
+        // Short descriptions also set NeedsReview. Only retained, unreliable metadata invalidates the talk itself.
+        if (snapshot.Issues.Any(issue => issue.SourcePath == talk.Source.Path && issue.Code is "SourceMissing" or "InvalidTalk"))
+            return (true, null);
         var delivery = deliveryId is null ? null : snapshot.Deliveries.FirstOrDefault(d => d.TalkId == scope.TalkId &&
             d.DeliveryId == deliveryId && d.Status == "completed" && !d.NeedsReview);
-        if (talk is null || version is null || deliveryId is not null && delivery is null) return null;
-        return Key(new { talk = talk.Source.ContentHash, version = version.Source.ContentHash, delivery = delivery?.Source.ContentHash,
-            delivery?.ArtifactUrl });
+        if (deliveryId is not null && delivery is null) return (true, null);
+        // Public URLs embed the repository head, which changes even when the assessed slides do not.
+        var artifacts = snapshot.PublicArtifacts.Where(a => deliveryId is not null && a.DeliveryId == deliveryId)
+            .OrderBy(a => a.RepositoryPath, StringComparer.Ordinal).Select(a => new { a.RepositoryPath, a.ContentHash });
+        return (true, Key(new { talk = talk.Source.ContentHash, talk.MaterialHash, version = version.Source.ContentHash,
+            delivery = delivery?.Source.ContentHash, delivery?.ArtifactUrl, artifacts }));
     }
 
     private static async Task<IResult> SaveAsync(ReadinessCommand request, HttpContext context, ICatalogRepository catalog,
@@ -94,10 +101,7 @@ internal static class PlanningReadiness
         var fingerprint = Key(new { request, expected, actor });
         var row = await store.GetAsync(Current, id, ct);
         var prior = row is null ? null : Decode(row);
-        var previous = prior?.CommandId == commandId ? prior :
-            await store.GetAsync(History, commandId, ct) is { } archived ? Decode(archived) : null;
-        if (previous is not null)
-            return previous.Fingerprint == fingerprint ? Receipt(previous) : Results.Conflict();
+        if (await ReplayAsync(prior, commandId, fingerprint, store, ct) is { } replay) return replay;
         if (create ? row is not null : row?.Version != expected) return Results.StatusCode(412);
         if (!config.GetValue<bool>("Catalog:Enabled")) return Results.StatusCode(503);
         var now = clock.GetUtcNow();
@@ -105,8 +109,8 @@ internal static class PlanningReadiness
         var snapshot = await catalog.GetAsync(ct);
         if (string.IsNullOrWhiteSpace(request.ExpectedGenerationId) || request.ExpectedGenerationId != snapshot.GenerationId)
             return Results.StatusCode(412);
-        var source = SourceRevision(snapshot, request.Scope, request.Facts.DeliveryId);
-        if (source is null) return Results.BadRequest(new { error = "Choose a known version and a verified completed delivery of that talk." });
+        var (_, source) = SourceRevision(snapshot, request.Scope, request.Facts.DeliveryId);
+        if (source is null) return Results.BadRequest(new { error = "Choose a known version with valid source metadata and verify any linked delivery." });
         var entry = new Entry(request.Scope, request.Facts, snapshot.GenerationId, source, actor, now, commandId, fingerprint, prior?.CommandId);
         var payload = JsonSerializer.Serialize(entry, Json);
         if (payload.Length > 30000 || Encoding.UTF8.GetByteCount(payload) > 60000)
@@ -116,9 +120,19 @@ internal static class PlanningReadiness
             await store.SaveAsync(row.Document with { Kind = History, Id = prior!.CommandId }, null, ct);
         var saved = await store.SaveAsync(new(Current, id, payload, now), row?.Version, ct);
         if (saved is not null) return Receipt(entry);
+        // A retry may have committed and already been archived by a later edit.
         var winner = await store.GetAsync(Current, id, ct);
-        return winner is not null && Decode(winner) is { } current && current.Fingerprint == fingerprint
-            ? Receipt(current) : Results.StatusCode(412);
+        return await ReplayAsync(winner is null ? null : Decode(winner), commandId, fingerprint, store, ct)
+            ?? Results.StatusCode(412);
+    }
+
+    private static async Task<IResult?> ReplayAsync(Entry? current, string commandId, string fingerprint,
+        IOperationsRepository store, CancellationToken ct)
+    {
+        var previous = current?.CommandId == commandId ? current :
+            await store.GetAsync(History, commandId, ct) is { } archived ? Decode(archived) : null;
+        if (previous is null) return null;
+        return previous.Fingerprint == fingerprint ? Receipt(previous) : Results.Conflict();
     }
 
     private static IResult Receipt(Entry saved) => Results.Ok(new { saved.Scope, saved.Facts.State, saved.RecordedAtUtc });

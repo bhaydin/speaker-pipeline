@@ -29,6 +29,8 @@ public sealed record CatalogTalk
     public bool Eligible { get; init; } = true;
     public bool NeedsReview { get; init; }
     public string PublicationStatus { get; init; } = "private";
+    /// <summary>Current source document blob, independent of the first import of each title and abstract.</summary>
+    public string? MaterialHash { get; init; }
     public required CatalogSource Source { get; init; }
 }
 
@@ -58,7 +60,7 @@ public sealed record CatalogDelivery
 }
 
 public sealed record CatalogIssue(string Code, string SourcePath, string Detail);
-public sealed record CatalogArtifact(string RepositoryPath, string Url, string? DeliveryId, bool NeedsReview);
+public sealed record CatalogArtifact(string RepositoryPath, string Url, string? DeliveryId, bool NeedsReview, string? ContentHash = null);
 public sealed record CatalogSnapshot
 {
     public string GenerationId { get; init; } = "";
