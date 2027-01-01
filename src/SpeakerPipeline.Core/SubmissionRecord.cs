@@ -9,7 +9,7 @@ public sealed record SubmissionRecord
     /// <summary>Slug of the parent event (matches <see cref="EventRecord.Slug"/>).</summary>
     public required string EventSlug { get; init; }
 
-    /// <summary>Composite identifier within the event partition: {talk-slug}-{yyyy-MM-dd}.</summary>
+    /// <summary>Stable per-proposal identifier within an event. Legacy IDs use {talk-slug}-{yyyy-MM-dd}.</summary>
     public required string SubmissionId { get; init; }
 
     public required string EventName { get; init; }
@@ -27,4 +27,6 @@ public sealed record SubmissionRecord
     public int SchemaVersion { get; init; } = 1;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ETag { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SubmissionLineage? Lineage { get; init; }
 }

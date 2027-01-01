@@ -18,13 +18,28 @@ internal sealed partial class OpportunityRepository
         await EnsureReadyAsync(ct);
         var fingerprint = Hash(JsonSerializer.Serialize(new { request, actor }, Json));
         var bindingKey = "lead-" + Hash(key);
-        var plan = await FindLeadBindingAsync(bindingKey, fingerprint, ct);
+        PreparedIngest? plan;
+        try { plan = await FindLeadBindingAsync(bindingKey, fingerprint, ct); }
+        catch (PlanningLeadKeyConflictException) when (request.RequiredNewSlug is not null)
+        {
+            // Older review commands included the slug in the command key only. Resume an
+            // interrupted binding only if the original actor, request and new edition agree.
+            fingerprint = Hash(JsonSerializer.Serialize(new { request = request with { RequiredNewSlug = null }, actor }, Json));
+            plan = await FindLeadBindingAsync(bindingKey, fingerprint, ct);
+            if (plan?.Result is { Status: IngestStatus.Updated, Slug: { } winner })
+                return new(Review(plan, [winner]).Result, null);
+            if (plan?.Result.Status != IngestStatus.Created || plan.Result.Slug != request.RequiredNewSlug)
+                throw;
+        }
         if (plan is null)
         {
             var candidate = await prepare(ct);
             ValidateLeadPreparation(candidate, request.Selection);
+            if (request.RequiredNewSlug is { } slug && (candidate.Result.Status != IngestStatus.Created || candidate.Result.Slug != slug))
+                throw new OpportunityConflictException("The reviewed creation must use the selected new slug.");
             if (candidate.Result.Status is IngestStatus.Created or IngestStatus.Updated or IngestStatus.AlreadyTracked)
-                plan = await BindEditionAsync(bindingKey, fingerprint, candidate, request.Url, request.Note, actor, ct);
+                plan = await BindEditionAsync(bindingKey, fingerprint, candidate, request.Url, request.Note, actor, ct,
+                    requireNew: request.RequiredNewSlug is not null);
             else
             {
                 // A concurrent caller may already have established a successful plan.
@@ -81,7 +96,7 @@ internal sealed partial class OpportunityRepository
     }
 
     private async Task<PreparedIngest> BindEditionAsync(string rowKey, string fingerprint, PreparedIngest candidate,
-        string sourceUrl, string? note, string? ownerActor, CancellationToken ct)
+        string sourceUrl, string? note, string? ownerActor, CancellationToken ct, bool requireNew = false)
     {
         var identityKeys = candidate.Result.Status == IngestStatus.Created
             ? EditionResolver.CreateIdentityKeys(candidate.Facts!, sourceUrl).Distinct(StringComparer.Ordinal)
@@ -96,7 +111,8 @@ internal sealed partial class OpportunityRepository
             var claimed = reservations.Where(r => r.HasValue).Select(r => r.Value!).ToArray();
             if (claimed.Length > 0 && await FindLeadBindingAsync(rowKey, fingerprint, ct) is { } bound) return bound;
             var anchors = claimed.Select(r => r.GetString("FirstCommand")!).Distinct(StringComparer.Ordinal).ToArray();
-            if (anchors.Length > 1)
+            // A reviewed Create must not resume or write through another command's reservation.
+            if (anchors.Length > 1 || requireNew && anchors.Length != 0)
                 return Review(candidate, claimed.Select(r => r.GetString("Edition")!).Distinct(StringComparer.Ordinal).ToArray());
             var firstCommand = anchors.SingleOrDefault() ?? rowKey;
             var accepted = candidate;

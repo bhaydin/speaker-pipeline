@@ -60,6 +60,11 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<StorageOptions>>().Value.OpportunitiesEnabled));
         services.AddSingleton<IOpportunityRepository>(sp => sp.GetRequiredService<OpportunityRepository>());
         services.AddSingleton<IPlanningLeadService>(sp => sp.GetRequiredService<OpportunityRepository>());
+        services.AddSingleton<IPlanningTalkService>(sp => new PlanningTalkService(
+            sp.GetRequiredService<TableServiceClient>().GetTableClient(sp.GetRequiredService<IOptions<StorageOptions>>().Value.TalksTableName),
+            sp.GetRequiredService<ITalkRepository>(),
+            configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null,
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IOpportunityMigrationService, OpportunityMigrationService>();
         services.AddSingleton<IPlanningSubmissionService>(sp =>
         {
@@ -83,7 +88,8 @@ public static class ServiceCollectionExtensions
             var opts = sp.GetRequiredService<IOptions<StorageOptions>>().Value;
             var service = sp.GetRequiredService<TableServiceClient>();
             var client = service.GetTableClient(opts.TalksTableName);
-            return new TalkRepository(client, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TalkRepository>>());
+            return new TalkRepository(client, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TalkRepository>>(),
+                configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null);
         });
 
         services.AddSingleton<ITopicRepository>(sp =>

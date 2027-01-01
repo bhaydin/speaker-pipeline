@@ -126,7 +126,8 @@ public sealed class InMemoryTalkRepository : ITalkRepository
 
     public Task UpsertAsync(TalkRecord record, CancellationToken ct = default)
     {
-        _items[record.Slug] = record;
+        var updated = record with { ETag = Guid.NewGuid().ToString("N") };
+        _items.AddOrUpdate(record.Slug, updated, (_, prior) => updated with { CatalogTalkId = prior.CatalogTalkId });
         return Task.CompletedTask;
     }
 }

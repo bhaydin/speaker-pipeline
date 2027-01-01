@@ -11,6 +11,11 @@ public static class SubmissionsEndpoints
         var group = routes.MapGroup("/v1/events/{eventSlug}/submissions")
             .WithTags("Submissions")
             .RequireAuthorization(AuthExtensions.PolicyName);
+        group.AddEndpointFilter(async (context, next) =>
+        {
+            try { return await next(context); }
+            catch (OpportunityConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
+        });
 
         group.MapGet("", GetForEvent).WithName("GetSubmissionsForEvent");
 

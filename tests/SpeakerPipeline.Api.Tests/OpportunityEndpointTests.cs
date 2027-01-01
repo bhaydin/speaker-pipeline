@@ -153,7 +153,8 @@ public sealed class OpportunityEndpointTests
         {
             ETag = "\"revision-1\"", Event = new() { Slug = "fictional", Name = "Fictional event", EventType = EventType.Conference, Category = EventCategory.Monitor, Priority = Priority.Low, CfpUrl = "https://example.invalid/cfp", CfpStatus = CfpStatus.Open },
         };
-        public Task<OpportunityRecord?> GetAsync(string slug, CancellationToken ct = default) => Task.FromResult<OpportunityRecord?>(Current with { RepeatTalkOverride = RepeatOverride });
+        public Task<OpportunityRecord?> GetAsync(string slug, CancellationToken ct = default) =>
+            Task.FromResult<OpportunityRecord?>(slug == Current.Slug ? Current with { RepeatTalkOverride = RepeatOverride } : null);
         public Task<IReadOnlyList<OpportunityRecord>> GetAllAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityRecord>>([Current]);
         public Task<IReadOnlyList<OpportunityHistoryEntry>> GetHistoryAsync(string slug, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityHistoryEntry>>([]);
         public Task<IReadOnlyList<OpportunityHistoryEntry>> GetFeedbackAsync(int limit = 20, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityHistoryEntry>>([]);
