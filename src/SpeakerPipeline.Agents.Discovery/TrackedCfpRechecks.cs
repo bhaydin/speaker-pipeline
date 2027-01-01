@@ -63,8 +63,11 @@ public sealed class TrackedCfpRechecks(HttpClient http, IOpportunityApiClient op
 
         var seen = alreadyFetching.Select(EditionResolver.PageKey).OfType<string>().ToHashSet(StringComparer.Ordinal);
         // A permanently broken or still-unannounced page must not monopolize tomorrow's budget.
-        var sorted = candidates.OrderByDescending(imminent.ContainsKey).ThenBy(c => c.Slug, StringComparer.Ordinal)
-            .Where(c => seen.Add(c.Url)).ToArray();
+        var sorted = candidates.OrderByDescending(imminent.ContainsKey)
+            .ThenByDescending(c => imminent.TryGetValue(c, out var rank) && rank.LastChance)
+            .ThenBy(c => imminent.TryGetValue(c, out var rank) ? rank.Deadline.Date : DateTime.MaxValue)
+            .ThenBy(c => imminent.TryGetValue(c, out var rank) ? rank.Priority : int.MaxValue)
+            .ThenBy(c => c.Slug, StringComparer.Ordinal).Where(c => seen.Add(c.Url)).ToArray();
         var day = DateOnly.FromDateTime(now.UtcDateTime).DayNumber;
         var urgent = Rotate(sorted.Where(imminent.ContainsKey).ToArray(), day)
             .OrderByDescending(t => imminent[t].LastChance)
