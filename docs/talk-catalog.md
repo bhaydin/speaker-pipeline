@@ -136,8 +136,9 @@ embedding service or separate vector index.
 
 Engagement IDs, `previous_ids`, date precision, planned/completed state, and
 source provenance are retained. Passing an event date never marks a planned
-engagement completed. Public PDFs are inventoried as artifact links; existing
-explicit source links associate them with engagements. Unlinked public
+engagement completed. Public PDFs are linked to each engagement that names
+the full decoded file path in its slides URL. A shared deck contributes to
+each linked delivery, including through a reviewed alias. Unlinked public
 artifacts and uncertain identities go to review, without inventing or
 double-counting deliveries.
 

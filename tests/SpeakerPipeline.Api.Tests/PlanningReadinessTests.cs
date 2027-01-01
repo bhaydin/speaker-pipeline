@@ -155,6 +155,54 @@ public sealed class PlanningReadinessTests
     }
 
     [Theory]
+    [InlineData("first", false)]
+    [InlineData("second", true)]
+    [InlineData("repeat", true)]
+    [InlineData("canonical", true)]
+    public async Task Deck_changes_affect_only_deliveries_linked_to_that_file_including_aliases(string deliveryId, bool needsReview)
+    {
+        static RepositoryFile Event(string id, string? slides = null)
+        {
+            var yaml = $"id: {id}\nevent: Forum\ntalk_id: river\ndate: 2025-05-11\nstatus: completed\nslides_url: {slides}";
+            return new($"engagements/{id}/engagement.yaml", CatalogBuilder.ContentHash(yaml), yaml);
+        }
+        static CatalogSnapshot Build(CatalogSnapshot previous, string head, string deck) =>
+            CatalogBuilder.Build(new("private", "stable", [
+                new("talks/river/talk.yaml", "metadata", "id: river\ntitle: River\ndescription: A detailed introduction to rivers and their ecosystems."),
+                Event("first", "https://example.org/2025/River/a.pdf?next=/2025/River/b%20deck.pdf"),
+                Event("second", "https://example.org/2025/River/b%20deck.pdf?download=1"),
+                Event("repeat", "https://github.com/demo/public/blob/main/2025/River/b%20deck.pdf#page=2"),
+                Event("canonical"),
+                Event("alias", "https://example.org/2025/River/b%20deck.pdf")
+            ]), new("demo/public", head, [
+                new("2025/River/a.pdf", "fixed", null), new("2025/River/b deck.pdf", deck, null),
+                new("2025/River/unrelated.pdf", head, null)
+            ]), previous, new Dictionary<string, CatalogExtraction>(), DateTimeOffset.UtcNow);
+
+        var initial = Build(new(), "original", "deck-one");
+        var reviewed = CatalogReview.Apply(initial, new()
+        {
+            ExpectedGenerationId = initial.GenerationId, Delivery = new("alias", "canonical", null, null, null, null, null)
+        });
+        var version = Assert.Single(reviewed.Versions);
+        var store = new MemoryStore { Snapshot = reviewed };
+        await using var root = new TestWebApplicationFactory();
+        using var http = CreateClient(root, store);
+        var facts = new { state = "Delivered", assessedOn = "2025-06-01", ownerAttestation = "Presented", deliveryId, deliveryVersionConfirmed = true };
+        using var saved = await SendAsync(http, "initial", facts, generation: reviewed.GenerationId, versionId: version.VersionId);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var query = ScopeQuery.Replace("first", version.VersionId);
+        store.Snapshot = Build(reviewed, "unrelated", "deck-one");
+        Assert.Equal("Delivered", (await http.GetFromJsonAsync<JsonElement>(query)).GetProperty("state").GetString());
+
+        store.Snapshot = Build(store.Snapshot, "changed", "deck-two");
+        Assert.Equal(version, Assert.Single(store.Snapshot.Versions));
+        var result = await http.GetFromJsonAsync<JsonElement>(query);
+        Assert.Equal(needsReview, result.GetProperty("reviewNeeded").GetBoolean());
+        Assert.Equal(needsReview ? "Unknown" : "Delivered", result.GetProperty("state").GetString());
+    }
+
+    [Theory]
     [InlineData("SourceMissing")]
     [InlineData("InvalidTalk")]
     public async Task Incomplete_concepts_are_valid_but_retained_metadata_requires_review(string issue)

@@ -78,8 +78,8 @@ internal static class PlanningReadiness
             d.DeliveryId == deliveryId && d.Status == "completed" && !d.NeedsReview);
         if (deliveryId is not null && delivery is null) return (true, null);
         // Public URLs embed the repository head, which changes even when the assessed slides do not.
-        var artifacts = snapshot.PublicArtifacts.Where(a => deliveryId is not null && a.DeliveryId == deliveryId)
-            .OrderBy(a => a.RepositoryPath, StringComparer.Ordinal).Select(a => new { a.RepositoryPath, a.ContentHash });
+        var artifacts = PlanningCatalogQuery.LinkedArtifacts(snapshot, deliveryId is null ? [] : [deliveryId])
+            .Select(a => new { a.RepositoryPath, a.ContentHash }).Distinct();
         return (true, Key(new { talk = talk.Source.ContentHash, talk.MaterialHash, version = version.Source.ContentHash,
             delivery = delivery?.Source.ContentHash, delivery?.ArtifactUrl, artifacts }));
     }

@@ -176,14 +176,19 @@ public static class CatalogBuilder
             issues.Add(new("SourceMissing", missing.Source.Path, "Talk retained but excluded from scoring until its source is restored or reviewed."));
         }
 
-        var publicArtifacts = publicRepo.Files.Where(f => f.Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)).Select(f =>
+        var linked = deliveries.Where(d => d.ArtifactUrl is not null)
+            .ToLookup(d => SlidePath(d.ArtifactUrl!, publicRepo.Repository), StringComparer.Ordinal);
+        var publicArtifacts = new List<CatalogArtifact>();
+        foreach (var f in publicRepo.Files.Where(f => f.Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)))
         {
             var url = $"https://github.com/{publicRepo.Repository}/blob/{publicRepo.CommitSha}/{Uri.EscapeDataString(f.Path).Replace("%2F", "/", StringComparison.OrdinalIgnoreCase)}";
-            var folder = string.Join('/', f.Path.Split('/').Take(2));
-            var existing = deliveries.FirstOrDefault(d => d.ArtifactUrl?.Contains("/" + folder, StringComparison.OrdinalIgnoreCase) == true);
-            if (existing is null) issues.Add(new("UnlinkedPublicArtifact", f.Path, "Artifact available; explicit delivery identity review required before counting it."));
-            return new CatalogArtifact(f.Path, url, existing?.DeliveryId, existing is null, f.BlobSha);
-        }).ToArray();
+            // A deck can be shared by several deliveries. Keep one link for each, or a single review item.
+            foreach (var delivery in linked[f.Path].DefaultIfEmpty())
+            {
+                if (delivery is null) issues.Add(new("UnlinkedPublicArtifact", f.Path, "Artifact available; explicit delivery identity review required before counting it."));
+                publicArtifacts.Add(new(f.Path, url, delivery?.DeliveryId, delivery is null, f.BlobSha));
+            }
+        }
         return CatalogReview.ApplyOverrides(new CatalogSnapshot
         {
             GenerationId = Guid.NewGuid().ToString("N"), SyncedAtUtc = now,
@@ -192,6 +197,22 @@ public static class CatalogBuilder
             Deliveries = deliveries, SourceDeliveries = deliveries, Issues = issues, PublicArtifacts = publicArtifacts, LegacyTalkAliases = previous.LegacyTalkAliases,
             DeliveryCorrections = previous.DeliveryCorrections, EligibilityOverrides = previous.EligibilityOverrides
         });
+    }
+
+    private static string? SlidePath(string url, string repository)
+    {
+        var uri = new Uri(url);
+        var path = uri.AbsolutePath.TrimStart('/');
+        if (uri.Host is "github.com" or "raw.githubusercontent.com")
+        {
+            if (!path.StartsWith(repository + "/", StringComparison.OrdinalIgnoreCase)) return null;
+            // GitHub links add a route and revision before the case-sensitive repository path.
+            var route = uri.Host == "github.com" ? "^(?:blob|raw)/" : "^";
+            var match = Regex.Match(path[(repository.Length + 1)..], route + @"(?:refs/(?:heads|tags)/)?[^/]+/(?<file>.+)$");
+            if (!match.Success) return null;
+            path = match.Groups["file"].Value;
+        }
+        return Uri.UnescapeDataString(path);
     }
 
     public static string EventSeriesKey(string? eventUrl, string name)
