@@ -25,9 +25,9 @@ The canonical row remains in partition `talks`, keyed by slug. New
 `Actor`, `Generation` and `Result` retain a hash of the command key, request
 fingerprint, owner identity, optional observed generation and original result
 with recording time. They are saved in the same conditional write as the talk.
-The key is scoped to the slug. A separate `planning-links` partition in Talks,
-keyed by the catalog ID hash, reserves a slug and command fingerprint against
-concurrent mappings. After an interrupted response, retry with the same inputs
+The key is scoped to the slug. Within the `talks` partition a hidden
+`~catalog-link-<ID hash>` row records the `PlanningLinkSlug` in the same
+transaction as the talk. After an interrupted response, retry with the same inputs
 and owner. Keep these rows with the talk during backup and recovery.
 
 ## Confirmed sessions

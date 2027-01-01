@@ -88,7 +88,8 @@ public static class ServiceCollectionExtensions
             var opts = sp.GetRequiredService<IOptions<StorageOptions>>().Value;
             var service = sp.GetRequiredService<TableServiceClient>();
             var client = service.GetTableClient(opts.TalksTableName);
-            return new TalkRepository(client, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TalkRepository>>());
+            return new TalkRepository(client, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TalkRepository>>(),
+                configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null);
         });
 
         services.AddSingleton<ITopicRepository>(sp =>

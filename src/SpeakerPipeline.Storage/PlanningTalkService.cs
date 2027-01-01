@@ -53,14 +53,16 @@ internal sealed class PlanningTalkService(TableClient table, ITalkRepository tal
         if (id is not null && (snapshot is null || snapshot.GenerationId != request.ExpectedGenerationId ||
             !snapshot.Talks.Any(t => t.TalkId == id)))
             throw new OpportunityConflictException("Read the current catalog and choose an exact catalog ID and generation.");
-        if (prior?.GetString("CatalogTalkId") is not null || snapshot?.LegacyTalkAliases.ContainsKey(slug) == true)
+        if (prior?.GetString("CatalogTalkId") is not null || prior?.ContainsKey(TalkRepository.LinkSlug) == true ||
+            snapshot?.LegacyTalkAliases.ContainsKey(slug) == true)
             throw new OpportunityConflictException("The slug is already mapped. Review the existing mapping.");
 
         var all = await talks.GetAllAsync(ct);
+        IEnumerable<string> aliases = id is null ? [] : snapshot!.LegacyTalkAliases.Where(a => a.Value == id).Select(a => a.Key);
         var matches = all.Where(t => t.Slug.Equals(slug, StringComparison.OrdinalIgnoreCase) && t.Slug != slug ||
-            id is not null && (snapshot!.LegacyTalkAliases.GetValueOrDefault(t.Slug) ?? t.CatalogTalkId) == id ||
+            id is not null && t.CatalogTalkId == id ||
             create && !request.ConfirmDistinct && t.CanonicalTitle.Equals(request.CanonicalTitle!.Trim(), StringComparison.OrdinalIgnoreCase))
-            .Select(t => t.Slug).Take(20).ToArray();
+            .Select(t => t.Slug).Union(aliases, StringComparer.Ordinal).Take(20).ToArray();
         var catalogMatches = (snapshot?.Talks ?? []).Where(t => create && t.TalkId != id &&
             (t.TalkId == slug || !request.ConfirmDistinct && (string.Equals(t.Title, request.CanonicalTitle!.Trim(), StringComparison.OrdinalIgnoreCase) ||
                 t.PriorTitles.Contains(request.CanonicalTitle!.Trim(), StringComparer.OrdinalIgnoreCase))))
@@ -82,32 +84,15 @@ internal sealed class PlanningTalkService(TableClient table, ITalkRepository tal
         update[prefix + "Actor"] = actor;
         update[prefix + "Generation"] = request.ExpectedGenerationId;
         update[prefix + "Result"] = JsonSerializer.Serialize(result, Json);
-        var claim = id is null ? null : await ReserveAsync(id, fingerprint, slug, ct);
         try
         {
-            if (create) await table.AddEntityAsync(update, ct);
-            else await table.UpdateEntityAsync(update, prior!.ETag, TableUpdateMode.Merge, ct);
+            await TalkRepository.WriteAsync(table, update, prior?.ETag, id, ct);
             return result;
         }
         catch (RequestFailedException ex) when (ex.Status is 404 or 409 or 412)
         {
             if (Replay(await ReadAsync()) is { } replay) return replay;
-            if (claim is not null)
-                await table.DeleteEntityAsync(claim.PartitionKey, claim.RowKey, claim.ETag, ct);
             throw new OpportunityConflictException("The talk changed while saving. Look up the current identity.");
         }
-    }
-
-    // Different slugs cannot concurrently claim the same catalog identity. An unknown write outcome
-    // preserves this reservation so only the original command can finish it.
-    private async Task<TableEntity> ReserveAsync(string id, string fingerprint, string slug, CancellationToken ct)
-    {
-        var claim = new TableEntity("planning-links", OpportunityRepository.Hash(id)) { ["Fingerprint"] = fingerprint, ["Slug"] = slug };
-        try { await table.AddEntityAsync(claim, ct); }
-        catch (RequestFailedException ex) when (ex.Status == 409) { }
-        var current = (await table.GetEntityAsync<TableEntity>(claim.PartitionKey, claim.RowKey, cancellationToken: ct)).Value;
-        if (current.GetString("Fingerprint") != fingerprint)
-            throw new OpportunityConflictException("The catalog identity has a competing mapping. Review the existing talk.");
-        return current;
     }
 }
