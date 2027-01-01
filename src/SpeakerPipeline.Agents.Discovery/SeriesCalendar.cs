@@ -68,7 +68,7 @@ internal sealed partial record SeriesForecast(string Id, EventRecord Prior, int 
     [GeneratedRegex(@"(?:\bcopyright|©|\(c\))\s*\d{4}(?:\s*[-–—]\s*\d{4})?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CopyrightYears();
 
-    [GeneratedRegex(@"\b(?:archives?|editions?|conference|summit|forum|cfps?|calls?|proposals?|submissions?|speakers?|deadlines?|submit|apply|closes?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:archiv(?:e[ds]?|ing)|editions?|conference|summit|forum|cfps?|calls?|proposals?|submissions?|speakers?|deadlines?|submit|apply|applications?|closes?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EditionOrCall();
 
     public bool IdentifiedOnPage(ExtractedEvent extracted, string content)

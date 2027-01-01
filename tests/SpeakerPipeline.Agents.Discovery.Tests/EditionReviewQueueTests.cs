@@ -90,7 +90,7 @@ public sealed class EditionReviewQueueTests
         Assert.Empty(EditionReviewQueue.Overlaps(candidate, [first with { EventDateStart = Now.AddMonths(1) }]));
     }
 
-    private sealed class Store : IOperationsApiClient
+    internal sealed class Store : IOperationsApiClient
     {
         public VersionedOperation? Row;
         public Task<VersionedOperation?> GetAsync(string kind, string id, CancellationToken ct = default) => Task.FromResult(Row);

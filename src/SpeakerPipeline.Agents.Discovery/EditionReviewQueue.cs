@@ -29,6 +29,10 @@ internal sealed class EditionReviewQueue(IOperationsApiClient store, DateTimeOff
         return true;
     }
 
+    public bool RequiresStandingReview(DiscoveryCandidate candidate) =>
+        candidate.Standing is not null && EditionResolver.PageKey(candidate.Url) is { } url &&
+        _rows.ContainsKey(EditionReview.Key(url));
+
     public bool IsSuppressed(DiscoveryCandidate candidate, ExtractedEvent fact)
     {
         if (EditionResolver.PageKey(candidate.Url) is not { } url || !_rows.TryGetValue(EditionReview.Key(url), out var row)) return false;

@@ -245,8 +245,11 @@ public sealed partial class DiscoveryAgent
             }
             var edition = schedule is null ? EditionResolver.Resolve(extracted.Edition(candidate.Url), existing.Values)
                 : ResolveGroupCall(extracted, candidate.Url, existing.Values);
+            // A prior owner decision still governs changed terms even if only one match remains.
+            if (reviews?.RequiresStandingReview(candidate) == true)
+                edition = new(EditionMatchKind.NeedsReview, null, edition.Candidates);
             // Undated programs use their curated organizer URL and name. Never merge a dated CFP by URL alone.
-            if (candidate.Standing is not null && edition.Candidates is [var program] && program.IsStanding &&
+            else if (candidate.Standing is not null && edition.Candidates is [var program] && program.IsStanding &&
                 EditionResolver.PageKey(program.EventUrl) == candidate.Url &&
                 string.Equals(program.Name, extracted.EventName, StringComparison.OrdinalIgnoreCase))
                 edition = new(EditionMatchKind.Matched, program.Slug, [program]);

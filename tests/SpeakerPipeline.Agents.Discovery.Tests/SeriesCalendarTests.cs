@@ -42,6 +42,8 @@ public partial class DiscoveryAgentTests
     [InlineData("Pine Forum 2033. Proposals welcome until March 8, 2033 at 17:00 UTC. Copyright 2032", true)]
     [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. Community founded in 2008. Sponsors since 2015.", true)]
     [InlineData("Pine Forum 2033 soon. 2032 CFP: Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033 soon. Archived 2032. Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033 soon. Applications for 2032. Proposals welcome until March 8 at 17:00 UTC.", false)]
     [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. © 2019–2032", true)]
     [InlineData("Pine Forum 2033 soon. Archive: Pine Forum 2032. Proposals welcome until March 8 at 17:00 UTC. Copyright 2032", false)]
     [InlineData("Pine Forum 2033 – dates coming soon. Archive: Pine Forum 2032 – Proposals welcome until March 8 at 17:00 UTC.", false)]
