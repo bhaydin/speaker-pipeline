@@ -96,9 +96,11 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
             throw new OpportunityConflictException("The submission exists at a different version or no longer exists.", opportunity);
         if (existing is not null)
         {
-            if (existing.TalkSlug != talkSlug)
-                talkSlug = (await ResolveTalkAsync(talkSlug, null, ct)).Slug;
-            if (existing.TalkSlug != talkSlug || (request.TalkTitleUsed is { } title && title != existing.TalkTitleUsed) ||
+            // Later catalog remaps cannot change which talk a recorded outcome belongs to.
+            var sameTalk = existing.TalkSlug == talkSlug || (existing.Lineage?.CatalogTalkId is { } storedId
+                ? storedId == talkSlug
+                : existing.TalkSlug == (await ResolveTalkAsync(talkSlug, null, ct)).Slug);
+            if (!sameTalk || (request.TalkTitleUsed is { } title && title != existing.TalkTitleUsed) ||
                 (request.AbstractUsed is { } text && text != existing.AbstractUsed) ||
                 (request.SubmittedOnUtc is { } date && date != existing.SubmittedOnUtc) ||
                 (request.Lineage is not null && request.Lineage != existing.Lineage))

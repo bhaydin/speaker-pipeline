@@ -207,7 +207,7 @@ public sealed class PlanningProposalTests
     }
 
     [Fact]
-    public async Task Verified_catalog_generation_controls_approval_even_after_the_slug_is_remapped()
+    public async Task Verified_catalog_generation_controls_approval_and_outcomes_after_the_slug_is_remapped()
     {
         await using var root = new TestWebApplicationFactory();
         await using var factory = CreateHost(root);
@@ -234,12 +234,32 @@ public sealed class PlanningProposalTests
         var mismatch = await Assert.ThrowsAsync<ArgumentException>(() =>
             Prepare(earlier with { ProposalRevision = latest.ProposalRevision }));
         Assert.Contains("approved talk", mismatch.Message);
-        Assert.Equal("alias", (await Prepare(earlier)).TalkSlug);
+        var saved = (await Prepare(earlier)) with { ETag = "observed" };
+        Assert.Equal("alias", saved.TalkSlug);
         Assert.Equal("alias", (await Prepare(earlier, "earlier")).TalkSlug);
         var conflictingId = await Assert.ThrowsAsync<ArgumentException>(() => Prepare(earlier, "catalog-story"));
         Assert.Contains("catalog ID conflicts", conflictingId.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => Prepare(latest with { CatalogGenerationId = "G1" }));
         await Assert.ThrowsAsync<ArgumentException>(() => Prepare(earlier with { CatalogVersionId = "missing" }));
+
+        await root.Submissions.UpsertAsync(saved);
+        var catalog = Assert.IsType<Catalog>(factory.Services.GetRequiredService<ICatalogRepository>());
+        var reads = catalog.Reads;
+        Task<SubmissionRecord> Outcome(string talk, SubmissionLineage? lineage, string? id = null) =>
+            service.PrepareAsync(edition!, new() { TalkSlug = talk, IdempotencyKey = "outcome", SubmissionId = id ?? saved.SubmissionId,
+                ExpectedSubmissionETag = saved.ETag, Status = SubmissionStatus.Accepted, Lineage = lineage }, default);
+        foreach (var echoed in new SubmissionLineage?[] { null, earlier })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => Outcome("catalog-story", echoed));
+            var bySlug = await Outcome("alias", echoed);
+            Assert.Equal(earlier, bySlug.Lineage);
+            Assert.Equal(SubmissionStatus.Accepted, bySlug.Status);
+            Assert.Equal(bySlug, await Outcome("earlier", echoed));
+        }
+        Assert.Equal(reads, catalog.Reads);
+
+        await root.Submissions.UpsertAsync(saved with { SubmissionId = "legacy", Lineage = null });
+        Assert.Equal("alias", (await Outcome("catalog-story", null, "legacy")).TalkSlug);
     }
 
     [Fact]
@@ -286,15 +306,20 @@ public sealed class PlanningProposalTests
 
     private sealed class Catalog : ICatalogRepository
     {
-        private static CatalogSnapshot Generation(string generation) => new()
+        public int Reads { get; private set; }
+        private CatalogSnapshot Generation(string generation)
         {
-            GenerationId = generation,
-            Talks = new[] { "earlier", "catalog-story" }.Select(id => new CatalogTalk { TalkId = id,
-                CurrentVersionId = "v1", Title = id, Source = new CatalogSource("synthetic", "sample", "revision", "hash") }).ToArray(),
-            Versions = new[] { "earlier", "catalog-story" }.Select(id => new CatalogTalkVersion { TalkId = id,
-                VersionId = "v1", Title = id, Source = new CatalogSource("synthetic", "sample", "revision", "hash") }).ToArray(),
-            LegacyTalkAliases = new Dictionary<string, string> { ["alias"] = generation == "G1" ? "earlier" : "catalog-story" }
-        };
+            Reads++;
+            return new()
+            {
+                GenerationId = generation,
+                Talks = new[] { "earlier", "catalog-story" }.Select(id => new CatalogTalk { TalkId = id,
+                    CurrentVersionId = "v1", Title = id, Source = new CatalogSource("synthetic", "sample", "revision", "hash") }).ToArray(),
+                Versions = new[] { "earlier", "catalog-story" }.Select(id => new CatalogTalkVersion { TalkId = id,
+                    VersionId = "v1", Title = id, Source = new CatalogSource("synthetic", "sample", "revision", "hash") }).ToArray(),
+                LegacyTalkAliases = new Dictionary<string, string> { ["alias"] = generation == "G1" ? "earlier" : "catalog-story" }
+            };
+        }
         public Task<CatalogSnapshot> GetAsync(CancellationToken ct) => Task.FromResult(Generation("G2"));
         public Task<CatalogSnapshot?> GetGenerationAsync(string generationId, CancellationToken ct) =>
             Task.FromResult<CatalogSnapshot?>(generationId is "G1" or "G2" ? Generation(generationId) : null);
