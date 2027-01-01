@@ -13,6 +13,80 @@ public sealed class PlanningLeadTests
     private static Task<PreparedIngest> MustReplay(CancellationToken ct) => throw new Exception("Unexpected second preparation");
 
     [MaintenanceAzuriteFact]
+    public async Task Reviewed_creation_cannot_retarget_another_intakes_edition()
+    {
+        var table = await CreateTable();
+        try
+        {
+            var board = new OpportunityRepository(table, TimeProvider.System);
+            var created = await board.RecordLeadAsync(Request, "first", "owner", _ => Task.FromResult(Create("maple-2028")));
+            var request = Request with { RequiredNewSlug = "other-2028" };
+            var proposed = Create("other-2028") with { Facts = Facts("other-2028") with { Name = "maple-2028" } };
+            var conflict = await board.RecordLeadAsync(request, "second", "owner", _ => Task.FromResult(proposed));
+            Assert.Equal(IngestStatus.NeedsReview, conflict.Ingest.Status);
+            Assert.Equal("maple-2028", Assert.Single(conflict.Ingest.CandidateSlugs));
+            Assert.Equal(created.ETag, (await board.GetAsync("maple-2028"))!.ETag);
+            Assert.Single(await board.GetHistoryAsync("maple-2028"));
+            Assert.Null(await board.GetAsync("other-2028"));
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
+    [MaintenanceAzuriteFact]
+    public async Task Reviewed_creation_cannot_resume_a_competing_reservation_but_can_resume_its_own()
+    {
+        var table = await CreateTable();
+        try
+        {
+            var interrupted = new OpportunityRepository(new InterruptEditionCommit(Connection, table.Name), TimeProvider.System);
+            var board = new OpportunityRepository(table, TimeProvider.System);
+            var first = Request with { RequiredNewSlug = "spring" };
+            await Assert.ThrowsAsync<IOException>(() => interrupted.RecordLeadAsync(first, "first", "owner", _ => Task.FromResult(Dated("spring"))));
+            var other = Request with { RequiredNewSlug = "another" };
+            var overlap = await board.RecordLeadAsync(other, "other", "owner", _ => Task.FromResult(Dated("another")));
+            Assert.Equal(IngestStatus.NeedsReview, overlap.Ingest.Status);
+            Assert.Equal("spring", Assert.Single(overlap.Ingest.CandidateSlugs));
+            Assert.Empty(await board.GetAllAsync());
+            await Assert.ThrowsAsync<OpportunityConflictException>(() =>
+                board.RecordLeadAsync(other, "wrong", "owner", _ => Task.FromResult(Dated("unexpected"))));
+            var applied = await board.RecordLeadAsync(first, "first", "owner", MustReplay);
+            Assert.Equal("spring", applied.Ingest.Slug);
+            Assert.Equal(applied.ETag, (await board.RecordLeadAsync(first, "first", "owner", MustReplay)).ETag);
+            Assert.Single(await board.GetHistoryAsync("spring"));
+            Assert.Single(await board.GetAllAsync());
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
+    [MaintenanceAzuriteFact]
+    public async Task Older_review_bindings_can_resume_only_for_the_same_creation_and_owner()
+    {
+        var table = await CreateTable();
+        try
+        {
+            var interrupted = new OpportunityRepository(new InterruptEditionCommit(Connection, table.Name), TimeProvider.System);
+            var board = new OpportunityRepository(table, TimeProvider.System);
+            await Assert.ThrowsAsync<IOException>(() => interrupted.RecordLeadAsync(Request, "review-old", "owner", _ => Task.FromResult(Dated("spring"))));
+            var reviewed = Request with { RequiredNewSlug = "spring" };
+            await Assert.ThrowsAsync<PlanningLeadKeyConflictException>(() =>
+                board.RecordLeadAsync(reviewed with { RequiredNewSlug = "other" }, "review-old", "owner", MustReplay));
+            await Assert.ThrowsAsync<PlanningLeadKeyConflictException>(() =>
+                board.RecordLeadAsync(reviewed, "review-old", "different", MustReplay));
+            Assert.Empty(await board.GetAllAsync());
+            var saved = await board.RecordLeadAsync(reviewed, "review-old", "owner", MustReplay);
+            Assert.Equal("spring", saved.Ingest.Slug);
+            Assert.Equal(saved.ETag, (await board.RecordLeadAsync(reviewed, "review-old", "owner", MustReplay)).ETag);
+            await Assert.ThrowsAsync<IOException>(() => interrupted.RecordLeadAsync(Request, "review-alias", "owner", _ => Task.FromResult(Dated("other"))));
+            var conflict = await board.RecordLeadAsync(reviewed with { RequiredNewSlug = "other" }, "review-alias", "owner", MustReplay);
+            Assert.Equal(IngestStatus.NeedsReview, conflict.Ingest.Status);
+            Assert.Equal("spring", Assert.Single(conflict.Ingest.CandidateSlugs));
+            Assert.Equal(saved.ETag, (await board.GetAsync("spring"))!.ETag);
+            Assert.Single(await board.GetHistoryAsync("spring"));
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
+    [MaintenanceAzuriteFact]
     public async Task Successful_and_concurrent_replays_keep_the_first_edition_and_one_owner_action()
     {
         var table = await CreateTable();

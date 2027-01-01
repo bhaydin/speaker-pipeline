@@ -65,7 +65,8 @@ internal static class EditionReviewEndpoints
             }
             try
             {
-                var saved = await leads.RecordLeadAsync(new(review.Url, null, selection), "review-" + command, actor, async token =>
+                var request = new PlanningLeadRequest(review.Url, null, selection) { RequiredNewSlug = selection is null ? slug : null };
+                var saved = await leads.RecordLeadAsync(request, "review-" + command, actor, async token =>
                 {
                     var prior = await board.GetAsync(slug, token);
                     if (prior?.ETag != choice.TargetETag || prior?.DoNotResurface == true)
@@ -82,8 +83,21 @@ internal static class EditionReviewEndpoints
                     return new PreparedIngest(new IngestResult { Status = prior is null ? IngestStatus.Created : IngestStatus.Updated,
                         Message = "Owner reviewed discovery evidence.", Slug = slug, EventName = ev.Name }, ev, choice.TargetETag);
                 }, ct);
-                if (saved.Ingest.Status == IngestStatus.NeedsReview || saved.Ingest.Slug != slug)
+                if (saved.Ingest.Status == IngestStatus.NeedsReview)
+                {
+                    var matches = review.Matches.Union(saved.Ingest.CandidateSlugs, StringComparer.Ordinal).ToArray();
+                    var pending = review with { Actor = null, Command = null, Matches = matches };
+                    var updated = await store.SaveAsync(pending.Document(now), row.Version, ct);
+                    if (updated is null) return Results.StatusCode(412);
+                    return Results.Conflict(new { error = saved.Ingest.Message, candidateSlugs = matches, etag = updated.Version });
+                }
+                if (saved.Ingest.Slug != slug)
                     throw new OpportunityConflictException("Edition identity requires another review.");
+            }
+            catch (PlanningLeadKeyConflictException ex)
+            {
+                await store.SaveAsync((review with { Actor = null, Command = null }).Document(now), row.Version, ct);
+                return Results.Conflict(new { error = ex.Message });
             }
             catch (OpportunityConflictException)
             {

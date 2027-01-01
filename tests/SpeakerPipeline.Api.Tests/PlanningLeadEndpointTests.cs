@@ -48,6 +48,9 @@ public class PlanningLeadEndpointTests
         using var noKey = await http.PostAsJsonAsync("/v1/planning/ingest", request);
         Assert.Equal(428, (int)noKey.StatusCode);
         http.DefaultRequestHeaders.Add("Idempotency-Key", "lead-one");
+        using var invalid = await http.PostAsJsonAsync("/v1/planning/ingest", request with { RequiredNewSlug = "reserved" });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal(0, upstream.Calls);
         using var saved = await http.PostAsJsonAsync("/v1/planning/ingest", request);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
         Assert.Equal(owner, leads.Actor);

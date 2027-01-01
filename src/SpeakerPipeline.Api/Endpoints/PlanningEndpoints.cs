@@ -103,7 +103,7 @@ internal static class PlanningEndpoints
     {
         var key = context.Request.Headers["Idempotency-Key"].ToString();
         if (string.IsNullOrWhiteSpace(key) || key.Length > 160) return Results.StatusCode(428);
-        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 ||
+        if (request.RequiredNewSlug is not null || !Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 ||
             request.Note?.Length > 8000 || request.Selection is { } selected && (!SlugSanitizer.IsValid(selected.Slug) ||
                 string.IsNullOrWhiteSpace(selected.ETag) || selected.ETag == "*"))
             return Results.BadRequest(new { error = "Supply an event URL and an optional note up to 8000 characters." });

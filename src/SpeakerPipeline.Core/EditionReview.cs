@@ -15,7 +15,7 @@ public sealed record EditionReview(string Url, string PageHash, string Name, str
         JsonSerializer.Deserialize<EditionReview>(row.Document.Payload) ?? throw new InvalidDataException("Invalid edition review.");
     public OperationDocument Document(DateTimeOffset now) => new(Kind, Key(Url), JsonSerializer.Serialize(this), now);
     public bool DifferentEdition(EditionReview previous) =>
-        Start is { } start && previous.Start is { } prior && start.Year != prior.Year ||
+        Start is { } start && previous.Start is { } prior && start.Date != prior.Date ||
         !EditionResolver.SameSeries(AsEvent(), previous.AsEvent()) ||
         EditionResolver.EditionYear(AsEvent()) is { } year && EditionResolver.EditionYear(previous.AsEvent()) is { } earlier && year != earlier;
 
