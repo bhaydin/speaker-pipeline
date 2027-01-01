@@ -64,7 +64,10 @@ public sealed class ScoringAgent
 
     private static Tier Classify(EventRecord ev, OpportunityRecord? prior, DateTimeOffset now)
     {
-        if (ev.CfpStatus == CfpStatus.Closed || ev.CfpDeadline <= now ||
+        if (ev.CfpStatus == CfpStatus.Closed ||
+            (ev.CfpEvidence?.DeadlinePrecision == CfpDeadlinePrecision.DateOnly
+                ? ev.CfpDeadline?.Date < now.ToOffset(TimeSpan.FromHours(-12)).Date
+                : ev.CfpDeadline <= now) ||
             (ev.EventDateEnd ?? ev.EventDateStart)?.Date < now.UtcDateTime.Date ||
             prior?.Status == OpportunityStatus.NotPursuing || ev.Category == EventCategory.Pass)
             return Tier.Inactive;
