@@ -23,9 +23,12 @@ a changed asset exposes the earlier assessment with a review warning.
 The catalog tracks the latest Markdown and linked slide file hashes separately
 from the original title and abstract version. The assessment becomes unknown
 and needs review when the body or a PDF linked to the assessed delivery changes.
-Missing or invalid talk metadata also requires review. A short description alone
-still permits a concept assessment. Unrelated repository changes leave saved
-assessments available. Unassessed formats and versions start unknown.
+Missing or invalid talk metadata flagged in the published catalog also requires
+review. If validation rejects an import before publication, readiness continues
+to use the last successful generation. Check the sync report for rejected inputs.
+A short description alone still permits a concept assessment. Unrelated repository
+changes leave saved assessments available. Unassessed formats and versions start
+unknown.
 
 `versionAvailable` reports whether the catalog still contains the talk and
 version. If a linked delivery is removed, cancelled or awaiting review, the
