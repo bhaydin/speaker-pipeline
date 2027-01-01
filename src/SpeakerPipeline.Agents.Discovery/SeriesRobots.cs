@@ -32,6 +32,7 @@ internal sealed class SeriesRobots(HttpClient http)
         var groups = new List<(int Specificity, bool Allow, string Pattern)>();
         var hasRules = false;
         int specificity = -1;
+        var best = -1;
         foreach (var raw in text.Split('\n'))
         {
             var line = raw.Split('#', 2)[0];
@@ -46,6 +47,7 @@ internal sealed class SeriesRobots(HttpClient http)
                 if (value == "*") specificity = Math.Max(0, specificity);
                 else if (value.Length > 0 && "SpeakerPipeline-DiscoveryAgent".Contains(value, StringComparison.OrdinalIgnoreCase))
                     specificity = Math.Max(value.Length, specificity);
+                best = Math.Max(best, specificity);
             }
             else if (key is "allow" or "disallow")
             {
@@ -53,7 +55,6 @@ internal sealed class SeriesRobots(HttpClient http)
                 if (specificity >= 0 && value.Length > 0) groups.Add((specificity, key == "allow", value));
             }
         }
-        var best = groups.Count == 0 ? -1 : groups.Max(g => g.Specificity);
         var applicable = groups.Where(g => g.Specificity == best).OrderByDescending(g => g.Pattern.Length)
             .ThenByDescending(g => g.Allow).ToArray();
         return path =>
