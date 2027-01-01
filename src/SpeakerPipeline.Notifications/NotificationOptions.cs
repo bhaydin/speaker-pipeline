@@ -13,6 +13,7 @@ public sealed class NotificationOptions
     public const string SectionName = "Notifications";
 
     public EmailLaneOptions Email { get; set; } = new();
+    public int EmptySourceRunLimit { get; set; } = 7;
     public Dictionary<string, ModelTokenPricing> ModelPricing { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>

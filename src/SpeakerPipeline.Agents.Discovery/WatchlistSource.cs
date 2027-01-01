@@ -30,8 +30,10 @@ public sealed partial class WatchlistSource(
 
             try
             {
+                diagnostics?.CountReadAttempt("watchlist");
                 var (url, html) = await PublicEventPage.FetchAsync(http, new Uri(target.Url), ct);
                 candidates.Add(DiscoveryCandidate.ForPage(new SourcePage(url.AbsoluteUri, target.Source, Normalize(html))));
+                diagnostics?.CountSuccessfulRead("watchlist");
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -41,7 +43,8 @@ public sealed partial class WatchlistSource(
             }
         }
 
-        if (_options.Watchlist.Count > 0 && candidates.Count == 0) diagnostics?.Add("watchlist", "empty_source");
+        if (_options.Watchlist.Take(_options.MaxTargetsPerRun).Any(t => !string.IsNullOrWhiteSpace(t.Url)) && candidates.Count == 0)
+            diagnostics?.Add("watchlist", "empty_source");
         return candidates;
     }
 

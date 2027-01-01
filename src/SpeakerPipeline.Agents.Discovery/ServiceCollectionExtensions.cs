@@ -106,7 +106,8 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IOptions<DiscoveryOptions>>(),
             sp.GetRequiredService<IOptions<SearchOptions>>(),
             sp.GetRequiredService<ILogger<DiscoveryAgent>>(), sp.GetRequiredService<DiscoveryDiagnostics>(),
-            sp.GetRequiredService<TrackedCfpRechecks>(), sp.GetRequiredService<TimeProvider>()));
+            sp.GetRequiredService<TrackedCfpRechecks>(), sp.GetRequiredService<TimeProvider>(),
+            configuration.GetValue<bool>("Pipeline:OpportunitiesEnabled") ? sp.GetRequiredService<IOperationsApiClient>() : null));
 
         // Manual ingestion lane: shares the discovery extraction model + reconcile
         // primitives; fetches a single vouched-for URL at a lower floor.

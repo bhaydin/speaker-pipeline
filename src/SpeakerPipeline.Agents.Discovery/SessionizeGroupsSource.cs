@@ -24,12 +24,13 @@ public sealed partial class SessionizeGroupsSource(HttpClient http, IOptions<Ses
         var first = await Fetch(Home, ct);
         if (first is null) return [];
         var pageCount = PageCount(first);
-        if (pageCount == 0)
+        if (pageCount == 0 || !Title().IsMatch(first))
         {
             diagnostics.Add(Source, "invalid_directory");
             return [];
         }
 
+        diagnostics.CountSuccessfulRead(Source);
         var day = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime).DayNumber;
         var pages = Math.Min(pageCount, PagesPerRun);
         var sweep = (long)day * pages / pageCount;
@@ -45,6 +46,7 @@ public sealed partial class SessionizeGroupsSource(HttpClient http, IOptions<Ses
                 diagnostics.Add(Source, "invalid_directory");
                 continue;
             }
+            if (number != 0) diagnostics.CountSuccessfulRead(Source);
             groups.Add(Rank(html, listing, sweep));
         }
 
@@ -62,6 +64,7 @@ public sealed partial class SessionizeGroupsSource(HttpClient http, IOptions<Ses
         {
             var html = await Fetch(group.Url, ct);
             if (html is null) continue;
+            diagnostics.CountSuccessfulRead(Source);
             var page = new SourcePage(group.Url.AbsoluteUri, SourceSeenOn.Sessionize, WatchlistSource.Normalize(html));
             result.Add(DiscoveryCandidate.ForPage(page) with { ListingUrl = group.Listing.AbsoluteUri, GroupName = group.Name });
         }
@@ -72,6 +75,7 @@ public sealed partial class SessionizeGroupsSource(HttpClient http, IOptions<Ses
     {
         try
         {
+            diagnostics.CountReadAttempt(Source);
             var (_, html) = await PublicEventPage.FetchAsync(http, uri, ct,
                 target => target.Scheme == Uri.UriSchemeHttps && target.IsDefaultPort && target.UserInfo.Length == 0 &&
                     target.IdnHost == Home.IdnHost && target.Query == uri.Query &&

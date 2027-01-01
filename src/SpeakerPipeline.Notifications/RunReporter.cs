@@ -21,6 +21,15 @@ public sealed class RunReporter(IOperationsApiClient operations, INotifier notif
         string? modelDeployment = null)
     {
         var run = OperationState.Read<AgentRunRecord>(started)!;
+        if (run.Agent == "discovery" && metrics?.GetValueOrDefault("scheduled discovery") == 1 && !failed)
+        {
+            var measured = new Dictionary<string, long>(metrics);
+            foreach (var (adapter, source) in SourceHealth.Sources)
+            {
+                await ReportSourceAsync(run.RunId, adapter, source, measured, ct);
+            }
+            metrics = measured;
+        }
         run = run with { CompletedUtc = time.GetUtcNow(), Considered = considered, Changed = changed, Issues = issues,
             Status = failed ? "Failed" : issues.Count > 0 ? "Degraded" : "Succeeded", Metrics = metrics ?? new Dictionary<string, long>(),
             ModelDeployment = modelDeployment, EstimatedCost = EstimateCost(modelDeployment, metrics, options?.Value) };
@@ -38,8 +47,14 @@ public sealed class RunReporter(IOperationsApiClient operations, INotifier notif
         var previous = await operations.GetAsync("incidents", id, ct);
         var priorState = OperationState.Read<IncidentState>(previous);
         var prior = priorState?.Run;
+        // Scheduled source streaks have their own delivery and recovery keys.
+        static RunIssue[] General(AgentRunRecord? record) => record is null ? [] : record.Issues.Where(i =>
+            record.Metrics.GetValueOrDefault("failure streak " + i.Source) == 0 &&
+            record.Metrics.GetValueOrDefault("empty streak " + i.Source) == 0).ToArray();
+        issues = General(run);
+        var previousIssues = General(prior);
         var fingerprint = string.Join(',', issues.Select(i => $"{i.Source}:{i.Code}").Distinct().Order(StringComparer.Ordinal));
-        var priorFingerprint = string.Join(',', (prior?.Issues ?? []).Select(i => $"{i.Source}:{i.Code}").Distinct().Order(StringComparer.Ordinal));
+        var priorFingerprint = string.Join(',', previousIssues.Select(i => $"{i.Source}:{i.Code}").Distinct().Order(StringComparer.Ordinal));
         if (fingerprint == priorFingerprint && run.Status == prior?.Status &&
             !issues.Any(i => i.Code == "deadline_before_next_run"))
         {
@@ -48,10 +63,55 @@ public sealed class RunReporter(IOperationsApiClient operations, INotifier notif
             if (priorState is { Notify: true }) await NotifyTransitionAsync(prior!, ct);
             return;
         }
-        var transition = new IncidentState(run, issues.Count > 0 || prior is { Issues.Count: > 0 });
+        var transition = new IncidentState(run with { Issues = issues }, issues.Count > 0 || previousIssues.Length > 0);
         var saved = await operations.SaveAsync(OperationState.Document("incidents", id, transition, time.GetUtcNow()), previous?.Version, ct);
         if (saved is null) return;
-        if (transition.Notify) await NotifyTransitionAsync(run, ct);
+        if (transition.Notify) await NotifyTransitionAsync(transition.Run, ct);
+    }
+
+    private async Task ReportSourceAsync(string runId, string adapter, string source, Dictionary<string, long> metrics, CancellationToken ct)
+    {
+        var key = "source-" + source.Replace('.', '-');
+        var row = await operations.GetAsync("incidents", key, ct);
+        var state = OperationState.Read<SourceHealth>(row);
+        var attempts = metrics.GetValueOrDefault(source == "search" ? "search queries" : "attempted reads " + source);
+        if (attempts > 0)
+        {
+            var successes = source == "search"
+                ? metrics.GetValueOrDefault("search hit queries") + metrics.GetValueOrDefault("search empty queries")
+                : metrics.GetValueOrDefault("successful reads " + source);
+            var observed = SourceHealth.Observe(state, runId, successes == 0, metrics.GetValueOrDefault("source " + adapter),
+                options?.Value.EmptySourceRunLimit ?? 7);
+            if (observed != state)
+            {
+                // Persist the observation and its exact notification intent together before contacting any lane.
+                row = await operations.SaveAsync(OperationState.Document("incidents", key, observed, time.GetUtcNow()), row?.Version, ct);
+                if (row is null) return;
+                state = observed;
+            }
+            metrics["failure streak " + source] = observed.Failures;
+            metrics["empty streak " + source] = observed.Empty;
+        }
+
+        // Even a skipped source may have an interrupted handoff. Deliver in order so a
+        // recovery cannot displace an unqueued failure. Replays use the original part keys.
+        if (state?.Pending is not { Length: > 0 } pending) return;
+        var queued = 0;
+        foreach (var transition in pending)
+        {
+            if (!await notifier.TryQueueAsync(new Notification
+            {
+                Subject = $"Discovery source {source} — {transition.Alert ?? "recovered"}",
+                HtmlBody = $"Consecutive failures: {transition.Failures}. Consecutive empty runs: {transition.Empty}.",
+                DeliveryKey = $"source-{key}-{transition.RunId}",
+            }, ct)) break;
+            queued++;
+        }
+        if (queued > 0)
+        {
+            var remaining = state with { Pending = queued == pending.Length ? null : pending[queued..] };
+            await operations.SaveAsync(OperationState.Document("incidents", key, remaining, time.GetUtcNow()), row!.Version, ct);
+        }
     }
 
     private Task NotifyTransitionAsync(AgentRunRecord run, CancellationToken ct)
@@ -90,15 +150,6 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
         return local.Hour >= 22 || local.Hour < 7;
     }
 
-    private const string EmptyInventory = "source inventory empty";
-
-    private static bool IsSourceSnapshot(string key) =>
-        key == EmptyInventory ||
-        key.StartsWith("owner declined from ", StringComparison.Ordinal) ||
-        key.StartsWith("eligible 14d from ", StringComparison.Ordinal) ||
-        key.StartsWith("declined 14d from ", StringComparison.Ordinal) ||
-        key.StartsWith("decline basis points 14d from ", StringComparison.Ordinal);
-
     public async Task<Notification> BuildAsync(CancellationToken ct)
     {
         var now = time.GetUtcNow();
@@ -121,20 +172,20 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
             if (stale) detail += " Run is overdue.";
             if (latest?.Issues.Count > 0) detail += " " + string.Join("; ", latest.Issues.Select(i => $"{i.Source}: {i.Code} ({i.Count})"));
             if (latest?.Metrics.Count > 0)
-                detail += " " + string.Join("; ", latest.Metrics.Where(m => !IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
+                detail += " " + string.Join("; ", latest.Metrics.Where(m => !SourceHealth.IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
             if (agent == "discovery")
             {
                 // A run can finish without reading the board. Keep the most recent observed cohort together.
-                var inventory = runs.Where(r => r.Agent == agent && r.CompletedUtc.HasValue && r.Metrics.Keys.Any(IsSourceSnapshot))
+                var inventory = runs.Where(r => r.Agent == agent && r.CompletedUtc.HasValue && r.Metrics.Keys.Any(SourceHealth.IsSourceSnapshot))
                     .MaxBy(r => r.CompletedUtc);
-                if (inventory?.CompletedUtc is { } at && !inventory.Metrics.ContainsKey(EmptyInventory))
+                if (inventory?.CompletedUtc is { } at && !inventory.Metrics.ContainsKey(SourceHealth.EmptyInventory))
                     detail += $" Source inventory {TimeZoneInfo.ConvertTime(at, Zone):MMM d HH:mm}: " +
-                        string.Join("; ", inventory.Metrics.Where(m => IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
+                        string.Join("; ", inventory.Metrics.Where(m => SourceHealth.IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
             }
             rows.Add(new NotificationItem { Id = agent, Name = agent, Detail = detail });
         }
         var week = runs.Where(r => r.StartedUtc >= now.AddDays(-7)).ToArray();
-        var totals = week.SelectMany(r => r.Metrics).Where(m => !DeadlineCoverage.IsSnapshot(m.Key) && !IsSourceSnapshot(m.Key))
+        var totals = week.SelectMany(r => r.Metrics).Where(m => !SourceHealth.Gauge(m.Key))
             .GroupBy(m => m.Key, StringComparer.Ordinal)
             .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}: {g.Sum(m => m.Value)}");
         rows.Add(new NotificationItem { Id = "weekly-totals", Name = "Last seven days",

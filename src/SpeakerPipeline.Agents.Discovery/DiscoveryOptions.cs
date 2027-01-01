@@ -30,6 +30,9 @@ public sealed class DiscoveryOptions
     /// </summary>
     public List<WatchTarget> Watchlist { get; set; } = [];
 
+    /// <summary>Optional private history and URL overrides for recurring conference series.</summary>
+    public List<TrackedSeries> Series { get; set; } = [];
+
     /// <summary>Max source pages processed per run — keeps a run bounded and token-frugal.</summary>
     public int MaxTargetsPerRun { get; set; } = 25;
     /// <summary>Maximum tracked organizer pages to recheck within MaxTargetsPerRun.</summary>

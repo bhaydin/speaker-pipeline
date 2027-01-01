@@ -24,12 +24,15 @@ public sealed partial class CallingAllPapersSource(HttpClient http, IOptions<Cal
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint);
             request.Headers.Accept.ParseAdd("application/json");
+            diagnostics.CountReadAttempt(Source);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
             await response.Content.LoadIntoBufferAsync(PublicEventPage.MaxBytes, timeout.Token);
             using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
-            return Select(document.RootElement, time.GetUtcNow(), limit);
+            var candidates = Select(document.RootElement, time.GetUtcNow(), limit);
+            diagnostics.CountSuccessfulRead(Source);
+            return candidates;
         }
         catch (HttpRequestException ex)
         {

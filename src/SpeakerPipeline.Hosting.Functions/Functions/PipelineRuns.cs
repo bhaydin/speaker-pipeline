@@ -38,6 +38,13 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
             foreach (var skipped in f.ShortlistSkips) metrics["shortlist skipped " + skipped.Key] = skipped.Value;
             await reporter.CompleteAsync(run, f.Targets, result.Changed.Count + result.Quarantined.Count, result.Issues ?? [], ct: ct, metrics: metrics,
                 modelDeployment: discoveryOptions.Value.ModelName);
+            foreach (var alert in result.MissingSeries)
+                await notifier.NotifyAsync(new Notification
+                {
+                    Subject = "Expected speaking call not found",
+                    HtmlBody = $"No confirmed {alert.ForecastYear} edition for {System.Net.WebUtility.HtmlEncode(alert.DisplayName)}. Check the organizer page.",
+                    DeliveryKey = "missing-series-" + alert.Id,
+                }, ct);
             if (result.Changed.Count + result.Quarantined.Count > 0)
             {
                 var events = (await api.GetEventsAsync(ct: ct)).ToDictionary(e => e.Slug);
