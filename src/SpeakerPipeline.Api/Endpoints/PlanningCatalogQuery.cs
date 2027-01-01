@@ -86,6 +86,9 @@ internal sealed record PlanningCatalogQuery(string? Text, string? TalkId, string
         var deliveries = catalog.Deliveries.Where(d => d.TalkId == talk.TalkId)
             .OrderByDescending(d => d.Date).ThenBy(d => d.DeliveryId, StringComparer.Ordinal).ToArray();
         var deliveryIds = deliveries.Select(d => d.DeliveryId).ToHashSet(StringComparer.Ordinal);
+        deliveryIds.UnionWith(catalog.DeliveryCorrections
+            .Where(c => c.AliasOfDeliveryId is { } target && deliveryIds.Contains(target))
+            .Select(c => c.DeliveryId));
         var artifacts = catalog.PublicArtifacts.Where(a => a.DeliveryId is not null && deliveryIds.Contains(a.DeliveryId))
             .OrderBy(a => a.RepositoryPath, StringComparer.Ordinal);
         return new
