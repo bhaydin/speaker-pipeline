@@ -23,7 +23,7 @@ internal sealed class EditionReviewQueue(IOperationsApiClient store, DateTimeOff
         var entry = EditionReview.Read(row);
         if (entry.PageHash != PageHash(candidate)) return false;
         if (entry.Resolution is "Attach" or "Create") return false;
-        if (entry.Resolution is null) await SaveAsync(entry with { Seen = entry.Seen + 1, LastSeenUtc = now }, row, ct);
+        if (entry.Resolution is null && entry.Command is null) await SaveAsync(entry with { Seen = entry.Seen + 1, LastSeenUtc = now }, row, ct);
         return true;
     }
 
