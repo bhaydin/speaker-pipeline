@@ -28,7 +28,7 @@ public sealed class EditionReviewEndpointTests
             {
                 services.AddSingleton<IOperationsRepository>(store);
                 services.AddSingleton<IPlanningLeadService>(leads);
-                services.AddSingleton<IOpportunityRepository>(new OpportunityEndpointTests.ContractRepository());
+                services.AddSingleton<IOpportunityRepository>(leads as IOpportunityRepository ?? new OpportunityEndpointTests.ContractRepository());
                 services.PostConfigure<JwtBearerOptions>(PlanningAuthentication.Scheme, options =>
                 {
                     options.Events.OnMessageReceived = context =>
@@ -99,6 +99,102 @@ public sealed class EditionReviewEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/v1/planning/cadence?offset=-1")).StatusCode);
         var page = await http.GetFromJsonAsync<JsonElement>("/v1/planning/cadence?offset=100&limit=1");
         Assert.Empty(page.GetProperty("links").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Attaching_standing_facts_preserves_the_owner_and_reopens_only_for_material_changes()
+    {
+        var store = new Store();
+        var owner = Guid.NewGuid().ToString();
+        var intake = new StandingIntake();
+        await using var root = new TestWebApplicationFactory();
+        await using var factory = Factory(root, store, owner, intake);
+        using var http = factory.CreateClient();
+        var now = DateTimeOffset.UtcNow;
+        var facts = intake.Current.Event with { Slug = "review", Notes = null, Kind = OpportunityKind.CommunityCall,
+            Route = EngagementRoute.StandingApplication, ReviewBy = new(2033, 3, 1), ReviewCadenceDays = 30 };
+        var review = new EditionReview("https://example.org/forum", "hash", "Forum", "Standing",
+            null, null, null, ["forum", "second"], facts, now, now, 1);
+        var original = (await store.SaveAsync(review.Document(now), null, default))!;
+        var reviewId = original.Document.Id;
+        async Task<HttpStatusCode> Attach()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, route + "/resolve")
+            {
+                Content = JsonContent.Create(new { reviewId, action = "Attach", targetSlug = intake.Current.Slug,
+                    targetETag = intake.Current.ETag, idempotencyKey = "attach" })
+            };
+            request.Headers.Authorization = new("Bearer", "owner");
+            request.Headers.TryAddWithoutValidation("If-Match", store.Row!.Version);
+            request.Headers.Add("Idempotency-Key", "attach");
+            using var response = await http.SendAsync(request);
+            return response.StatusCode;
+        }
+        async Task<HttpStatusCode> Observe(EditionReview next, string version)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Put, $"/v1/operations/{EditionReview.Kind}/{reviewId}")
+                { Content = JsonContent.Create(next.Document(now)) };
+            request.Headers.Authorization = new("Bearer", "dev");
+            request.Headers.TryAddWithoutValidation("If-Match", version);
+            using var response = await http.SendAsync(request);
+            return response.StatusCode;
+        }
+
+        var target = intake.Current;
+        intake.Current = target with { Event = target.Event with { CfpDeadline = now.AddDays(1) } };
+        Assert.Equal(HttpStatusCode.PreconditionFailed, await Attach());
+        Assert.Null(EditionReview.Read(store.Row!).Command);
+        Assert.Null(intake.Saved);
+        intake.Current = target;
+        Assert.Equal(HttpStatusCode.OK, await Attach());
+        var saved = Assert.IsType<EventRecord>(intake.Saved);
+        Assert.Equal(target.Event.Notes, saved.Notes);
+        Assert.Equal(target.Event.Category, saved.Category);
+        Assert.Equal(target.ETag, saved.ETag);
+        Assert.Equal(facts.Kind, saved.Kind);
+        Assert.Equal(facts.Route, saved.Route);
+        Assert.Equal(facts.ReviewBy, saved.ReviewBy);
+        Assert.Equal(facts.ReviewCadenceDays, saved.ReviewCadenceDays);
+        Assert.Contains(review.Url, saved.EditionSourceUrls!);
+
+        var resolved = store.Row!;
+        var same = review with { PageHash = "new", Proposed = facts with { ReviewBy = new(2033, 4, 1) } };
+        var changed = same with { Proposed = same.Proposed! with { Route = EngagementRoute.SponsorOnly } };
+        Assert.Equal(HttpStatusCode.Conflict, await Observe(same, resolved.Version));
+        Assert.Equal(HttpStatusCode.Conflict, await Observe(changed, original.Version));
+        Assert.Equal(resolved, store.Row);
+        Assert.Equal(HttpStatusCode.OK, await Observe(changed, resolved.Version));
+        Assert.Null(EditionReview.Read(store.Row!).Resolution);
+        intake.Current = target with { Event = saved, ETag = "revision-2" };
+        Assert.Equal(HttpStatusCode.OK, await Attach());
+        Assert.Equal(EngagementRoute.SponsorOnly, intake.Saved!.Route);
+        Assert.Equal(facts.ReviewBy, intake.Saved.ReviewBy);
+    }
+
+    private sealed class StandingIntake : IPlanningLeadService, IOpportunityRepository
+    {
+        public OpportunityRecord Current { get; set; } = new()
+        {
+            ETag = "revision-1", Event = new() { Slug = "forum", Name = "Forum", EventType = EventType.UserGroup,
+                Category = EventCategory.Outreach, Priority = Priority.Low, Notes = "Keep this note." }
+        };
+        public EventRecord? Saved { get; private set; }
+        public Task<OpportunityRecord?> GetAsync(string slug, CancellationToken ct) =>
+            Task.FromResult<OpportunityRecord?>(slug == Current.Slug ? Current : null);
+        public async Task<PlanningLeadResult> RecordLeadAsync(PlanningLeadRequest request, string key, string actor,
+            Func<CancellationToken, Task<PreparedIngest>> prepare, CancellationToken ct)
+        {
+            Assert.Equal(new IngestSelection(Current.Slug, Current.ETag), request.Selection);
+            var plan = await prepare(ct);
+            Saved = plan.Facts;
+            return new(plan.Result, "updated");
+        }
+        public Task<IReadOnlyList<OpportunityRecord>> GetAllAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<IReadOnlyList<OpportunityHistoryEntry>> GetHistoryAsync(string slug, CancellationToken ct) => throw new NotSupportedException();
+        public Task<IReadOnlyList<OpportunityHistoryEntry>> GetFeedbackAsync(int limit, CancellationToken ct) => throw new NotSupportedException();
+        public Task<OpportunityRecord> ApplyActionAsync(string slug, OpportunityActionRequest request, string expectedETag, string actor, CancellationToken ct) => throw new NotSupportedException();
+        public Task<OpportunityRecord> ApplyDecisionAsync(OpportunityScoringRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public Task<OpportunityRecord> UpsertFactsAsync(EventRecord record, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]

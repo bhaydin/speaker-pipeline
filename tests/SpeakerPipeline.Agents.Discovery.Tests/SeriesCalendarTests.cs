@@ -39,6 +39,11 @@ public partial class DiscoveryAgentTests
 
     [Theory]
     [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC.", true)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8, 2033 at 17:00 UTC. Copyright 2032", true)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. Community founded in 2008. Sponsors since 2015.", true)]
+    [InlineData("Pine Forum 2033 soon. 2032 CFP: Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. © 2019–2032", true)]
+    [InlineData("Pine Forum 2033 soon. Archive: Pine Forum 2032. Proposals welcome until March 8 at 17:00 UTC. Copyright 2032", false)]
     [InlineData("Pine Forum 2033 – dates coming soon. Archive: Pine Forum 2032 – Proposals welcome until March 8 at 17:00 UTC.", false)]
     [InlineData("Pine Forum 2032 – Proposals welcome until March 8 at 17:00 UTC. Pine Forum 2033 soon.", false)]
     public void A_current_title_cannot_reuse_archived_call_evidence(string text, bool expected)
@@ -48,11 +53,14 @@ public partial class DiscoveryAgentTests
         {
             IsEvent = true, EventName = "Pine Forum 2033", Confidence = 9, IsOrganizerPage = true,
             CfpUrl = forecast.OrganizerUrl, CfpStatus = CfpStatus.Open, CfpEvidenceText = "Proposals welcome",
-            DeadlineText = "March 8 at 17:00 UTC", CfpDeadline = DateTimeOffset.Parse("2033-03-08T17:00:00Z"),
+            DeadlineText = text.Contains("March 8, 2033") ? "March 8, 2033 at 17:00 UTC" : "March 8 at 17:00 UTC",
+            CfpDeadline = DateTimeOffset.Parse("2033-03-08T17:00:00Z"),
             DeadlinePrecision = CfpDeadlinePrecision.ZonedTime,
         };
         var page = new SourcePage(forecast.OrganizerUrl!, SourceSeenOn.Direct, text);
-        Assert.Equal(expected, DiscoveryAgent.VerifySeriesPage(forecast, call, page, SeriesNow) is not null);
+        var verified = DiscoveryAgent.VerifySeriesPage(forecast, call, page, SeriesNow);
+        if (expected) Assert.Equal(call.CfpDeadline, verified?.CfpDeadline);
+        else Assert.Null(verified);
     }
 
     [Fact]

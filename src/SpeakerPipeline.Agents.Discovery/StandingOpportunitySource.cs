@@ -96,8 +96,8 @@ public sealed partial class StandingOpportunitySource(HttpClient http)
 
     internal static EngagementRoute? VerifyRoute(StandingOpportunity target, string content)
     {
-        if (SponsorOnly().IsMatch(content)) return EngagementRoute.SponsorOnly;
         if (Unavailable().IsMatch(content)) return null;
+        if (SponsorOnly().IsMatch(content)) return EngagementRoute.SponsorOnly;
         if (!string.IsNullOrWhiteSpace(target.EvidenceText))
             return content.Contains(target.EvidenceText.Trim(), StringComparison.OrdinalIgnoreCase) ? target.Route : null;
         return target.Route switch
@@ -135,7 +135,7 @@ internal sealed record StandingRoute(OpportunityKind Kind, EngagementRoute Route
         return (record with
         {
             Kind = Kind, Route = Route, ReviewCadenceDays = Cadence,
-            ReviewBy = DateOnly.FromDateTime(now.UtcDateTime).AddDays(Cadence), LastVerifiedUtc = now,
+            ReviewBy = record.ReviewBy ?? DateOnly.FromDateTime(now.UtcDateTime).AddDays(Cadence), LastVerifiedUtc = now,
             CfpStatus = null, CfpUrl = null, CfpDeadline = null, CfpEvidence = null,
         }, existing is null ? "new standing opportunity" : "standing route updated", existing is null);
     }

@@ -102,9 +102,27 @@ public partial class DiscoveryAgentTests
         var last = api.UpsertedEvents.Last();
         Assert.Equal(initial.Slug, last.Slug);
         Assert.Equal(EngagementRoute.SponsorOnly, last.Route);
+        Assert.Equal(initial.ReviewBy, last.ReviewBy);
         Assert.Equal(initial.DiscoveryFirstSeenUtc, last.DiscoveryFirstSeenUtc);
         Assert.False(CfpAvailability.IsConfirmedOpen(last, clock.Now));
         Assert.Equal(0, chat.Calls);
+    }
+
+    [Fact]
+    public void Reclassification_only_initializes_a_missing_review_date()
+    {
+        var route = new StandingRoute(OpportunityKind.Workshop, EngagementRoute.OrganizerInquiry, 90);
+        var fact = new ExtractedEvent { EventName = Alder.Name, EventUrl = Alder.OrganizerUrl };
+        var current = Event("alder", EventCategory.Monitor) with
+        {
+            Kind = Alder.Kind, Route = Alder.Route, ReviewCadenceDays = Alder.ReviewCadenceDays, ReviewBy = new(2033, 1, 1)
+        };
+        var changed = route.Reconcile(current, fact, current.Slug, SeriesNow, "discovery").Upsert!;
+        Assert.Equal(current.ReviewBy, changed.ReviewBy);
+        Assert.Equal(route.Kind, changed.Kind);
+        Assert.Equal(route.Cadence, changed.ReviewCadenceDays);
+        var missing = route.Reconcile(changed with { ReviewBy = null }, fact, current.Slug, SeriesNow, "discovery").Upsert!;
+        Assert.Equal(DateOnly.FromDateTime(SeriesNow.UtcDateTime).AddDays(route.Cadence), missing.ReviewBy);
     }
 
     [Fact]
@@ -130,6 +148,9 @@ public partial class DiscoveryAgentTests
     [InlineData(EngagementRoute.OrganizerInquiry, "Do not contact the producer.", false)]
     [InlineData(EngagementRoute.Invitation, "Appearances are by invitation only.", true)]
     [InlineData(EngagementRoute.StandingApplication, "Appearances are by invitation only.", false)]
+    [InlineData(EngagementRoute.StandingApplication, "Speaker applications are closed. Slots reserved for sponsors.", false)]
+    [InlineData(EngagementRoute.SponsorOnly, "Sponsor-only applications are paused.", false)]
+    [InlineData(EngagementRoute.SponsorOnly, "Sponsor-only applications are open.", true)]
     public void Evidence_is_specific_to_the_organizer_route(EngagementRoute route, string copy, bool offered)
     {
         var target = Alder;

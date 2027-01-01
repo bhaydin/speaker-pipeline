@@ -19,9 +19,18 @@ public sealed record SpeakingCadence(CadenceMonth[] Months, SourceYield[] Yield,
     {
         var local = TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById("America/Chicago"));
         var start = new DateOnly(local.Year, local.Month, 1);
-        var links = (catalog?.Deliveries ?? []).Where(d => d.Status == "completed")
-            .Select(d => Match(d, board)).OrderBy(m => m.DeliveryId, StringComparer.Ordinal).ToArray();
+        var issues = (catalog?.Issues ?? []).Select(i => i.SourcePath).ToHashSet(StringComparer.Ordinal);
+        var matches = (catalog?.Deliveries ?? []).Where(d => d.Status == "completed")
+            .Select(d => (Delivery: d, Link: Match(d with
+            {
+                NeedsReview = d.NeedsReview || issues.Contains(d.DeliveryId) || issues.Contains(d.Source.Path),
+            }, board))).ToArray();
+        var links = matches.Select(m => m.Link).OrderBy(m => m.DeliveryId, StringComparer.Ordinal).ToArray();
         var delivered = links.Select(m => m.EditionSlug).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var deliveryMonths = matches.Where(m => !m.Link.NeedsReview && m.Delivery.DatePrecision is "day" or "month")
+            .Select(m => (Slug: m.Link.EditionSlug!, Month: MonthOf(m.Delivery.Date!.Value))).Distinct()
+            .GroupBy(m => m.Slug).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single().Month);
+        static DateOnly MonthOf(DateTimeOffset date) => new(date.Year, date.Month, 1);
         static string Kind(OpportunityRecord o) => o.Event.Kind?.ToString() ?? o.Event.EventType.ToString();
         static string Source(OpportunityRecord o) => o.Event.DiscoverySource ?? o.Event.DiscoveryDirectory ?? o.Event.SourceSeenOn?.ToString() ?? "Unknown";
         bool Delivered(OpportunityRecord o) => o.Status == OpportunityStatus.Delivered || delivered.Contains(o.Slug);
@@ -36,7 +45,8 @@ public sealed record SpeakingCadence(CadenceMonth[] Months, SourceYield[] Yield,
         var months = Enumerable.Range(0, 6).Select(i =>
         {
             var month = start.AddMonths(i);
-            var rows = board.Where(o => o.Event.EventDateStart is { } date && date.Month == month.Month && date.Year == month.Year).ToArray();
+            var rows = board.Where(o => o.Event.EventDateStart is { } date
+                ? MonthOf(date) == month : deliveryMonths.GetValueOrDefault(o.Slug) == month).ToArray();
             return new CadenceMonth(month.ToString("yyyy-MM", CultureInfo.InvariantCulture), rows.Count(Accepted),
                 rows.Count(o => !Accepted(o) && (o.Status == OpportunityStatus.Submitted ||
                     o.RecordedSubmissionStatus is SubmissionStatus.Submitted or SubmissionStatus.InReview)),

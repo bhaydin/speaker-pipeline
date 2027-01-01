@@ -49,11 +49,9 @@ internal sealed class EditionReviewQueue(IOperationsApiClient store, DateTimeOff
         if (row is not null)
         {
             var prior = EditionReview.Read(row);
+            if (!entry.CanReplace(prior)) return;
             if (!entry.DifferentEdition(prior))
-            {
-                if (prior.Resolution is not null) return;
                 entry = entry with { FirstSeenUtc = prior.FirstSeenUtc, Seen = prior.Seen + 1 };
-            }
         }
         await SaveAsync(entry, row, ct);
     }

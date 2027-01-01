@@ -45,6 +45,58 @@ public sealed class SpeakingCadenceTests
     }
 
     [Fact]
+    public void Unresolved_catalog_issues_only_block_the_affected_delivery()
+    {
+        var row = Entry("oak", OpportunityStatus.Monitor);
+        foreach (var issue in new CatalogIssue[] { new("DuplicateDeliveryId", Delivery.DeliveryId, "duplicate"),
+            new("UnknownTalk", Delivery.Source.Path, "missing") })
+        {
+            var result = SpeakingCadence.Build([row], new() { Deliveries = [Delivery], Issues = [issue] }, December);
+            var link = Assert.Single(result.Links);
+            Assert.True(link.NeedsReview);
+            Assert.Equal(["oak"], link.Candidates);
+            Assert.Equal(0, Assert.Single(result.Yield).Delivered);
+            Assert.True(result.Months[0].Empty);
+            var other = issue with { SourcePath = "unrelated" };
+            result = SpeakingCadence.Build([row], new() { Deliveries = [Delivery], Issues = [other] }, December);
+            Assert.Equal("oak", Assert.Single(result.Links).EditionSlug);
+            Assert.Equal(1, Assert.Single(result.Yield).Delivered);
+            Assert.Equal(1, result.Months[0].Committed);
+        }
+    }
+
+    [Theory]
+    [InlineData("day", 1)]
+    [InlineData("month", 1)]
+    [InlineData("year", 0)]
+    [InlineData("unknown", 0)]
+    public void A_confirmed_delivery_can_place_an_undated_edition_in_a_known_month_once(string precision, int count)
+    {
+        var entry = Entry("oak", OpportunityStatus.Monitor);
+        var row = entry with { Event = entry.Event with { EventDateStart = null } };
+        var delivery = Delivery with { DatePrecision = precision };
+        var catalog = new CatalogSnapshot { Deliveries = [delivery, delivery with { DeliveryId = "two" }] };
+        var result = SpeakingCadence.Build([row], catalog, December);
+        Assert.Equal(count, result.Months[0].Committed);
+        Assert.Equal(count, result.Months.Sum(m => m.Committed));
+        var other = row with { Event = row.Event with { Slug = "pine" } };
+        var ambiguous = SpeakingCadence.Build([row, other], catalog, December);
+        Assert.All(ambiguous.Links, link => Assert.True(link.NeedsReview));
+        Assert.All(ambiguous.Months, month => Assert.True(month.Empty));
+    }
+
+    [Fact]
+    public void Conflicting_delivery_months_do_not_guess_a_month_for_an_undated_edition()
+    {
+        var entry = Entry("oak", OpportunityStatus.Monitor);
+        var row = entry with { Event = entry.Event with { EventDateStart = null } };
+        var catalog = new CatalogSnapshot { Deliveries = [Delivery, Delivery with { DeliveryId = "two", Date = December.AddMonths(-1) }] };
+        var result = SpeakingCadence.Build([row], catalog, December.AddMonths(-1));
+        Assert.Equal(1, Assert.Single(result.Yield).Delivered);
+        Assert.All(result.Months, month => Assert.True(month.Empty));
+    }
+
+    [Fact]
     public void Machine_outreach_suggestion_is_not_owner_pursuit()
     {
         var suggestion = Entry("oak", OpportunityStatus.Monitor) with

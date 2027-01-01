@@ -78,6 +78,14 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
         }
     }
 
+    internal static bool NeedsOutcome(OpportunityRecord item, DateOnly today) =>
+        (item.Event.EventDateEnd ?? item.Event.EventDateStart) is { } end && DateOnly.FromDateTime(end.Date) < today
+        && item.UserStatus is not (OpportunityStatus.Delivered or OpportunityStatus.Rejected or
+            OpportunityStatus.NotPursuing or OpportunityStatus.Dropped)
+        && (item.UserStatus is OpportunityStatus.Accepted or OpportunityStatus.Submitted or
+                OpportunityStatus.Outreach or OpportunityStatus.Drafting ||
+            item.RecordedSubmissionStatus is SubmissionStatus.Accepted or SubmissionStatus.Submitted or SubmissionStatus.InReview);
+
     public async Task<TrackerMaintenanceResult> TrackerAsync(CancellationToken ct)
     {
         var run = await reporter.StartAsync("tracker", ct);
@@ -93,9 +101,7 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
                 var ev = item.Event;
                 var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, PipelineHealth.Zone).Date);
                 var review = ev.IsStanding && ev.ReviewBy <= today && DeadlineCoverage.IsEligible(item);
-                var past = (ev.EventDateEnd ?? ev.EventDateStart) is { } end && DateOnly.FromDateTime(end.Date) < today
-                    && (item.Status is OpportunityStatus.Accepted or OpportunityStatus.Submitted ||
-                        item.UserStatus is OpportunityStatus.Outreach or OpportunityStatus.Drafting);
+                var past = NeedsOutcome(item, today);
                 if (!review && !past) continue;
                 var due = past ? (ev.EventDateEnd ?? ev.EventDateStart)!.Value.ToString("yyyy-MM-dd") : ev.ReviewBy!.Value.ToString("O");
                 var key = (past ? "outcome-" : "review-") + OperationState.Key(item.Slug + "/" + due);
