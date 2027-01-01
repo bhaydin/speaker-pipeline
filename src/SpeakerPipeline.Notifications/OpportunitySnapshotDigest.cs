@@ -25,7 +25,9 @@ public static class OpportunitySnapshotDigest
                     var record = o.Opportunity;
                     stableItems.Add(new { verdict, item.Id, item.Name, item.Url, record.UserStatus, record.Event.CfpDeadline,
                         record.Event.EventDateStart, record.Event.EventDateEnd, record.Event.Location, record.Event.Format,
-                        record.LatestDecision?.MatchedTalks, why = record.LatestDecision?.FitRationale ?? record.LatestDecision?.Rationale ?? record.Event.NextAction });
+                        talks = record.LatestDecision?.MatchedTalks.Select(t => t.Title).ToArray() ?? [],
+                        why = new[] { record.LatestDecision?.FitRationale, record.LatestDecision?.Rationale, record.Event.NextAction }
+                            .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "Awaiting scoring rationale." });
                     return changes.TryGetValue(o.Opportunity.Slug, out var change)
                         ? Item(o.Opportunity, verdict, change, now) : item;
                 }).ToArray();
