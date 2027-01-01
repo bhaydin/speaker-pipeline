@@ -28,6 +28,23 @@ public class ConfsTechSourceTests
     }
 
     [Fact]
+    public async Task A_malformed_row_does_not_turn_a_successful_feed_into_a_failed_request()
+    {
+        using var http = new HttpClient(new TopicHandler(_ => new(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent("""[{"name":"Northwoods Cloud","url":"https://cloud.example/","startDate":"2033-05-10","cfpEndDate":"2033-02-10"},null]""")
+        }));
+        var diagnostics = new DiscoveryDiagnostics();
+        var source = new ConfsTechSource(http, Microsoft.Extensions.Options.Options.Create(new ConfsTechOptions
+        {
+            Enabled = true, UsOnly = false, IncludeNextYear = false, Topics = ["cloud"], RawBaseUrl = "https://feed.example",
+        }), new TestTime(DateTimeOffset.Parse("2033-01-01T05:00:00Z")), NullLogger<ConfsTechSource>.Instance, diagnostics);
+        Assert.Single(await source.FetchAsync());
+        Assert.Equal("invalid_row", Assert.Single(diagnostics.Snapshot()).Code);
+        Assert.Equal(1, diagnostics.SuccessfulReads["successful reads confs.tech"]);
+    }
+
+    [Fact]
     public async Task Failed_topic_and_empty_topic_count_as_two_attempts_with_one_success()
     {
         using var client = new HttpClient(new TopicHandler(request => request.RequestUri!.AbsolutePath.EndsWith("data.json")

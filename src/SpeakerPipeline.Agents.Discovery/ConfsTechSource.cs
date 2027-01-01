@@ -69,7 +69,11 @@ public sealed class ConfsTechSource(
                     var json = await resp.Content.ReadAsStringAsync(ct);
                     var parsed = JsonSerializer.Deserialize<List<ConfsTechEntry>>(json, JsonOpts);
                     if (parsed is null) throw new JsonException("Expected a topic array.");
-                    entries.AddRange(parsed.Select(entry => entry with { FeedUrl = url }));
+                    foreach (var entry in parsed)
+                    {
+                        if (entry is null) diagnostics?.Add("confs.tech", "invalid_row");
+                        else entries.Add(entry with { FeedUrl = url });
+                    }
                     diagnostics?.CountSuccessfulRead("confs.tech");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
