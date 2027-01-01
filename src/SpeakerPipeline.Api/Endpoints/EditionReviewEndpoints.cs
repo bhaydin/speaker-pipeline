@@ -36,7 +36,7 @@ internal static class EditionReviewEndpoints
             context.Request.Headers["Idempotency-Key"].ToString() != choice.IdempotencyKey) return Results.StatusCode(428);
         if (choice.ReviewId is not { Length: 64 } || !choice.ReviewId.All(char.IsAsciiHexDigit)
             || choice.Action is not ("Dismiss" or "Attach" or "Create")
-            || (choice.Action == "Dismiss" ? choice.TargetSlug is not null : !SlugSanitizer.IsValid(choice.TargetSlug))
+            || (choice.Action == "Dismiss" ? choice.TargetSlug is not null : !SlugSanitizer.IsValid(choice.TargetSlug) || choice.TargetSlug!.StartsWith("__", StringComparison.Ordinal))
             || (choice.Action == "Attach" ? string.IsNullOrWhiteSpace(choice.TargetETag) || choice.TargetETag == "*" : choice.TargetETag is not null))
             return Results.BadRequest();
 
