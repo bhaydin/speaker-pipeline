@@ -27,12 +27,15 @@ public class ConfsTechSourceTests
         Assert.Equal(1, diagnostics.SuccessfulReads["successful reads confs.tech"]);
     }
 
-    [Fact]
-    public async Task A_malformed_row_does_not_turn_a_successful_feed_into_a_failed_request()
+    [Theory]
+    [InlineData("null")]
+    [InlineData("42")]
+    [InlineData("""{"online":"yes"}""")]
+    public async Task A_malformed_row_does_not_turn_a_successful_feed_into_a_failed_request(string malformed)
     {
         using var http = new HttpClient(new TopicHandler(_ => new(System.Net.HttpStatusCode.OK)
         {
-            Content = new StringContent("""[{"name":"Northwoods Cloud","url":"https://cloud.example/","startDate":"2033-05-10","cfpEndDate":"2033-02-10"},null]""")
+            Content = new StringContent($$"""[{{malformed}},{"name":"Northwoods Cloud","url":"https://cloud.example/","startDate":"2033-05-10","cfpEndDate":"2033-02-10"}]""")
         }));
         var diagnostics = new DiscoveryDiagnostics();
         var source = new ConfsTechSource(http, Microsoft.Extensions.Options.Options.Create(new ConfsTechOptions

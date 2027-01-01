@@ -67,10 +67,14 @@ public sealed class ConfsTechSource(
                     }
 
                     var json = await resp.Content.ReadAsStringAsync(ct);
-                    var parsed = JsonSerializer.Deserialize<List<ConfsTechEntry>>(json, JsonOpts);
-                    if (parsed is null) throw new JsonException("Expected a topic array.");
-                    foreach (var entry in parsed)
+                    using var parsed = JsonDocument.Parse(json);
+                    if (parsed.RootElement.ValueKind != JsonValueKind.Array) throw new JsonException("Expected a topic array.");
+                    foreach (var row in parsed.RootElement.EnumerateArray())
                     {
+                        // A bad field on one conference must not discard the other rows in this topic.
+                        ConfsTechEntry? entry;
+                        try { entry = row.Deserialize<ConfsTechEntry>(JsonOpts); }
+                        catch (JsonException) { entry = null; }
                         if (entry is null) diagnostics?.Add("confs.tech", "invalid_row");
                         else entries.Add(entry with { FeedUrl = url });
                     }
