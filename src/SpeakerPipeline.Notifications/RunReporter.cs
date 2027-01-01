@@ -90,6 +90,12 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
         return local.Hour >= 22 || local.Hour < 7;
     }
 
+    private static bool IsSourceSnapshot(string key) =>
+        key.StartsWith("owner declined from ", StringComparison.Ordinal) ||
+        key.StartsWith("eligible 14d from ", StringComparison.Ordinal) ||
+        key.StartsWith("declined 14d from ", StringComparison.Ordinal) ||
+        key.StartsWith("decline basis points 14d from ", StringComparison.Ordinal);
+
     public async Task<Notification> BuildAsync(CancellationToken ct)
     {
         var now = time.GetUtcNow();
@@ -111,11 +117,22 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
             var detail = latest is null ? "No recorded runs." : $"{latest.Status}; last run {TimeZoneInfo.ConvertTime(latest.StartedUtc, Zone):MMM d HH:mm}; {latest.Considered} considered, {latest.Changed} changed.";
             if (stale) detail += " Run is overdue.";
             if (latest?.Issues.Count > 0) detail += " " + string.Join("; ", latest.Issues.Select(i => $"{i.Source}: {i.Code} ({i.Count})"));
-            if (latest?.Metrics.Count > 0) detail += " " + string.Join("; ", latest.Metrics.Select(m => $"{m.Key}: {m.Value}"));
+            if (latest?.Metrics.Count > 0)
+                detail += " " + string.Join("; ", latest.Metrics.Where(m => !IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
+            if (agent == "discovery")
+            {
+                // A run can finish without reading the board. Keep the most recent observed cohort together.
+                var inventory = runs.Where(r => r.Agent == agent && r.CompletedUtc.HasValue && r.Metrics.Keys.Any(IsSourceSnapshot))
+                    .MaxBy(r => r.CompletedUtc);
+                if (inventory?.CompletedUtc is { } at)
+                    detail += $" Source inventory {TimeZoneInfo.ConvertTime(at, Zone):MMM d HH:mm}: " +
+                        string.Join("; ", inventory.Metrics.Where(m => IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
+            }
             rows.Add(new NotificationItem { Id = agent, Name = agent, Detail = detail });
         }
         var week = runs.Where(r => r.StartedUtc >= now.AddDays(-7)).ToArray();
-        var totals = week.SelectMany(r => r.Metrics).Where(m => !DeadlineCoverage.IsSnapshot(m.Key)).GroupBy(m => m.Key, StringComparer.Ordinal)
+        var totals = week.SelectMany(r => r.Metrics).Where(m => !DeadlineCoverage.IsSnapshot(m.Key) && !IsSourceSnapshot(m.Key))
+            .GroupBy(m => m.Key, StringComparer.Ordinal)
             .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}: {g.Sum(m => m.Value)}");
         rows.Add(new NotificationItem { Id = "weekly-totals", Name = "Last seven days",
             Detail = $"{week.Length} runs; {week.Sum(r => r.Considered)} considered; {week.Sum(r => r.Changed)} changed. " + string.Join("; ", totals) });

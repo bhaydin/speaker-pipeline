@@ -22,6 +22,47 @@ public sealed class PipelineHealthTests
         Assert.DoesNotContain(DeadlineCoverage.DueKey, rows.Single(r => r.Id == "weekly-totals").Detail);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Discovery_health_shows_the_latest_inventory_and_sums_only_source_writes(bool subsequentRunWithoutInventory)
+    {
+        var now = DateTimeOffset.Parse("2026-10-19T13:00:00Z");
+        var store = new MemoryOperations();
+        foreach (var age in new[] { 1, 2 })
+        {
+            var at = now.AddDays(-age);
+            var run = new AgentRunRecord { RunId = age.ToString(), Agent = "discovery", StartedUtc = at, CompletedUtc = at,
+                Metrics = new Dictionary<string, long>
+                {
+                    ["new from Search"] = 2, ["updated from Search"] = 3, ["quarantined from Search"] = 1,
+                    ["owner declined from Search"] = 1, ["eligible 14d from Search"] = age,
+                    ["declined 14d from Search"] = 1, ["decline basis points 14d from Search"] = 10000 / age,
+                } };
+            await store.SaveAsync(OperationState.Document("runs", run.RunId, run, at));
+        }
+        if (subsequentRunWithoutInventory)
+        {
+            var run = new AgentRunRecord { RunId = "latest", Agent = "discovery", StartedUtc = now, CompletedUtc = now,
+                Metrics = new Dictionary<string, long> { ["candidates"] = 5 } };
+            await store.SaveAsync(OperationState.Document("runs", run.RunId, run, now));
+        }
+        var rows = (await new PipelineHealth(store, new FixedTime(now)).BuildAsync(default)).Groups.Single().Items;
+        var totals = rows.Single(r => r.Id == "weekly-totals").Detail;
+        Assert.Contains("new from Search: 4", totals);
+        Assert.Contains("updated from Search: 6", totals);
+        Assert.Contains("quarantined from Search: 2", totals);
+        Assert.DoesNotContain("owner declined from ", totals);
+        Assert.DoesNotContain("14d from ", totals);
+        var inventory = rows.Single(r => r.Id == "discovery").Detail;
+        Assert.Contains("owner declined from Search: 1", inventory);
+        Assert.Contains("eligible 14d from Search: 1", inventory);
+        Assert.Contains("declined 14d from Search: 1", inventory);
+        Assert.Contains("decline basis points 14d from Search: 10000", inventory);
+        Assert.DoesNotContain("decline basis points 14d from Search: 5000", inventory);
+        if (subsequentRunWithoutInventory) Assert.Contains("candidates: 5", inventory);
+    }
+
     [Fact]
     public void Cost_requires_explicit_deployment_rates_and_complete_actual_usage()
     {
