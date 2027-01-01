@@ -74,7 +74,7 @@ internal sealed record PlanningCatalogQuery(string? Text, string? TalkId, string
             legacy = linked.Skip(Offset).Take(Limit).Select(t => new { t.Slug, t.CanonicalTitle, t.Retired, t.LengthMinutes, t.Format, t.DeckUrl, t.Lane, t.ETag }),
             legacyTotal = linked.Length, legacyNextOffset = (long)Offset + Limit < linked.Length ? Offset + Limit : (int?)null,
             evidence = talk is null ? null : Evidence(catalog!, talk),
-            readiness = "unknown"
+            readiness = "unknown", readinessLookup = "get_talk_readiness"
         };
     }
 
@@ -85,18 +85,23 @@ internal sealed record PlanningCatalogQuery(string? Text, string? TalkId, string
             .ThenByDescending(v => v.EffectiveDate).ThenBy(v => v.VersionId, StringComparer.Ordinal);
         var deliveries = catalog.Deliveries.Where(d => d.TalkId == talk.TalkId)
             .OrderByDescending(d => d.Date).ThenBy(d => d.DeliveryId, StringComparer.Ordinal).ToArray();
-        var deliveryIds = deliveries.Select(d => d.DeliveryId).ToHashSet(StringComparer.Ordinal);
-        deliveryIds.UnionWith(catalog.DeliveryCorrections
-            .Where(c => c.AliasOfDeliveryId is { } target && deliveryIds.Contains(target))
-            .Select(c => c.DeliveryId));
-        var artifacts = catalog.PublicArtifacts.Where(a => a.DeliveryId is not null && deliveryIds.Contains(a.DeliveryId))
-            .OrderBy(a => a.RepositoryPath, StringComparer.Ordinal);
+        var artifacts = LinkedArtifacts(catalog, deliveries.Select(d => d.DeliveryId));
         return new
         {
             talk.Title, talk.PriorTitles, talk.CurrentVersionId, talk.Source, talk.Topics, talk.Audiences, talk.AudienceLevel,
             talk.Formats, talk.DurationsMinutes, lifecycle = talk.Status, talk.Eligible, talk.NeedsReview, talk.PublicationStatus,
             versions = Page(versions), deliveries = Page(deliveries), artifacts = Page(artifacts)
         };
+    }
+
+    internal static IEnumerable<CatalogArtifact> LinkedArtifacts(CatalogSnapshot catalog, IEnumerable<string> ids)
+    {
+        var deliveryIds = ids.ToHashSet(StringComparer.Ordinal);
+        deliveryIds.UnionWith(catalog.DeliveryCorrections
+            .Where(c => c.AliasOfDeliveryId is { } target && deliveryIds.Contains(target))
+            .Select(c => c.DeliveryId));
+        return catalog.PublicArtifacts.Where(a => a.DeliveryId is not null && deliveryIds.Contains(a.DeliveryId))
+            .OrderBy(a => a.RepositoryPath, StringComparer.Ordinal);
     }
 
     private object Page<T>(IEnumerable<T> source)

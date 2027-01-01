@@ -13,6 +13,42 @@ observed catalog generation. Previously reviewed aliases retain precedence.
 Titles are search hints. Version and submission identity come from explicit
 references. Registration and mapping do not change either source repository.
 
+## Owner readiness assessments
+
+The owner-only `GET` and `POST /v1/planning/talks/readiness` routes use the
+Operations table. The private `planning-readiness` partition holds one
+assessment per catalog talk ID, version ID, normalized format and duration.
+The row key hashes these four fields. An asset revision is compared on read so
+a changed asset exposes the earlier assessment with a review warning.
+The catalog tracks the latest Markdown and linked slide file hashes separately
+from the original title and abstract version. The assessment becomes unknown
+and needs review when the body or a PDF linked to the assessed delivery changes.
+Missing or invalid talk metadata flagged in the published catalog also requires
+review. If validation rejects an import before publication, readiness continues
+to use the last successful generation. Check the sync report for rejected inputs.
+A short description alone still permits a concept assessment. Unrelated repository
+changes leave saved assessments available. Unassessed formats and versions start
+unknown.
+
+`versionAvailable` reports whether the catalog still contains the talk and
+version. If a linked delivery is removed, cancelled or awaiting review, the
+assessment needs review even when the version remains available.
+
+Create with `If-None-Match: *` or revise with the observed `If-Match`. Include
+the observed catalog generation and a matching command key in the header and
+body. Each committed entry records the authenticated actor, time, assessment
+scope, evidence, generation and request fingerprint. Before conditional
+replacement, preserve its immutable predecessor in the private
+`planning-readiness-history` partition, keyed by scope and command key hash.
+Repeating an identical command returns its original receipt. Access earlier
+records one at a time through the previous assessment ID.
+
+Use catalog delivery IDs for recordings and contextual lessons. The owner
+must confirm the version actually delivered. Planned, cancelled and unresolved
+deliveries cannot establish delivery evidence. The catalog is the single
+delivery history. Both assessment partitions are outside the generic
+operations API and remain independent of catalog imports.
+
 ## Configuration and rollout
 
 The API owns the `Catalog` Azure Table (`Storage:CatalogTableName` overrides the
@@ -103,8 +139,9 @@ embedding service or separate vector index.
 
 Engagement IDs, `previous_ids`, date precision, planned/completed state, and
 source provenance are retained. Passing an event date never marks a planned
-engagement completed. Public PDFs are inventoried as artifact links; existing
-explicit source links associate them with engagements. Unlinked public
+engagement completed. Public PDFs are linked to each engagement that names
+the full decoded file path in its slides URL. A shared deck contributes to
+each linked delivery, including through a reviewed alias. Unlinked public
 artifacts and uncertain identities go to review, without inventing or
 double-counting deliveries.
 

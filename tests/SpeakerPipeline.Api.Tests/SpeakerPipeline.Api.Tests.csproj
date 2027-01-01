@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\SpeakerPipeline.Catalog\SpeakerPipeline.Catalog.csproj" />
     <ProjectReference Include="..\..\src\SpeakerPipeline.Core\SpeakerPipeline.Core.csproj" />
     <ProjectReference Include="..\..\src\SpeakerPipeline.Storage\SpeakerPipeline.Storage.csproj" />
     <ProjectReference Include="..\..\src\SpeakerPipeline.Api\SpeakerPipeline.Api.csproj" />
