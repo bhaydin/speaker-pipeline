@@ -115,7 +115,10 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
         var recorded = await records.GetForEventAsync(opportunity.Slug, ct);
         if (recorded.Any(s => s.TalkSlug == talkSlug && s.SubmittedOnUtc.UtcDateTime.Date == actualDate.UtcDateTime.Date &&
             s.TalkTitleUsed == request.TalkTitleUsed && s.AbstractUsed == request.AbstractUsed &&
-            s.Lineage?.FormSelections == request.Lineage?.FormSelections))
+            s.Lineage?.FormSelections == request.Lineage?.FormSelections &&
+            s.Lineage?.CatalogTalkId == request.Lineage?.CatalogTalkId &&
+            s.Lineage?.CatalogVersionId == request.Lineage?.CatalogVersionId &&
+            s.Lineage?.ProposalRevision == request.Lineage?.ProposalRevision))
             throw new OpportunityConflictException("This talk and submission already exist on this edition. Select the recorded submission.", opportunity);
         return new()
         {
