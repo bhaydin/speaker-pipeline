@@ -54,6 +54,7 @@ public sealed class Notifier(
             try
             {
                 var allSent = true;
+                var sentNow = false;
                 foreach (var part in lane.Prepare(notification))
                 {
                     var result = outbox is not null
@@ -62,10 +63,11 @@ public sealed class Notifier(
                         ? await lane.SendPartAsync(part, ct)
                         : await coordinator.DeliverAsync($"{deliveryKey}:{lane.Channel}:{part.Id}",
                             () => lane.SendPartAsync(part, ct), ct);
-                    allSent &= result.Status == "Sent";
+                    allSent &= result.Status is "Sent" or "Completed";
+                    sentNow |= result.Status == "Sent";
                     if (result.Status is "Failed" or "Uncertain") logger.LogError("Notification delivery {Channel} {Part} ended {Status}.", lane.Channel, part.Id, result.Status);
                 }
-                if (allSent) delivered.Add(lane.Channel);
+                if (allSent && sentNow) delivered.Add(lane.Channel);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

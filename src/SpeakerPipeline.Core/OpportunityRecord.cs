@@ -21,6 +21,8 @@ public sealed record OpportunityRecord
     public Recommendation? SystemVerdict { get; init; }
     public ScoringDecision? LatestDecision { get; init; }
     public string? LatestDecisionId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DailyScoreNotice? DailyNotice { get; init; }
     public string? LastSeenDecisionId { get; init; }
     public OpportunityStatus? UserStatus { get; init; }
     public PlacementSource PlacementSource { get; init; }
@@ -96,8 +98,13 @@ public sealed record OpportunityHistoryEntry
     public string? SupersedesFeedbackId { get; init; }
 }
 
+/// <summary>Committed with an actionable daily verdict. The outbox owns the delivery receipt.</summary>
+public sealed record DailyScoreNotice(string DecisionId, EventCategory? PriorCategory);
+
 public sealed record OpportunityScoringRequest
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DailyPass { get; init; }
     public required ScoringDecision Decision { get; init; }
     public required string ExpectedETag { get; init; }
     public required long ScoringInputRevision { get; init; }

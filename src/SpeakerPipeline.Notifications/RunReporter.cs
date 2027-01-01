@@ -40,7 +40,8 @@ public sealed class RunReporter(IOperationsApiClient operations, INotifier notif
         var prior = priorState?.Run;
         var fingerprint = string.Join(',', issues.Select(i => $"{i.Source}:{i.Code}").Distinct().Order(StringComparer.Ordinal));
         var priorFingerprint = string.Join(',', (prior?.Issues ?? []).Select(i => $"{i.Source}:{i.Code}").Distinct().Order(StringComparer.Ordinal));
-        if (fingerprint == priorFingerprint && run.Status == prior?.Status)
+        if (fingerprint == priorFingerprint && run.Status == prior?.Status &&
+            !issues.Any(i => i.Code == "deadline_before_next_run"))
         {
             // Retry the original transition identity: the delivery coordinator skips
             // Sent/Uncertain parts and retries only confirmed Failed/unsent parts.
@@ -95,10 +96,18 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
         var runs = (await operations.ListAsync("runs", now.AddDays(-14), ct))
             .Select(OperationState.Read<AgentRunRecord>).OfType<AgentRunRecord>().ToArray();
         var rows = new List<NotificationItem>();
+        var coverage = runs.Where(r => r.CompletedUtc.HasValue && r.Metrics.ContainsKey(DeadlineCoverage.DueKey))
+            .OrderByDescending(r => r.CompletedUtc).FirstOrDefault()?.Metrics;
+        if (coverage is not null)
+            rows.Add(new NotificationItem { Id = "deadline-risk", Name = "Deadlines within 14 days",
+                Detail = $"{coverage[DeadlineCoverage.DueKey]} due, {coverage.GetValueOrDefault(DeadlineCoverage.DecisionKey)} without a current decision, " +
+                    $"{coverage.GetValueOrDefault(DeadlineCoverage.EvidenceKey)} without fresh organizer evidence, " +
+                    $"{coverage.GetValueOrDefault(DeadlineCoverage.RiskKey)} at risk before the next run. " +
+                    $"{coverage.GetValueOrDefault(DeadlineCoverage.NeverKey)} eligible opportunities never scored." });
         foreach (var agent in new[] { "discovery", "tracker", "scoring", "catalog" })
         {
             var latest = runs.Where(r => r.Agent == agent).OrderByDescending(r => r.StartedUtc).FirstOrDefault();
-            var stale = latest is null || now - latest.StartedUtc > TimeSpan.FromDays(agent == "scoring" ? 8 : 2);
+            var stale = latest is null || now - latest.StartedUtc > TimeSpan.FromDays(2);
             var detail = latest is null ? "No recorded runs." : $"{latest.Status}; last run {TimeZoneInfo.ConvertTime(latest.StartedUtc, Zone):MMM d HH:mm}; {latest.Considered} considered, {latest.Changed} changed.";
             if (stale) detail += " Run is overdue.";
             if (latest?.Issues.Count > 0) detail += " " + string.Join("; ", latest.Issues.Select(i => $"{i.Source}: {i.Code} ({i.Count})"));
@@ -106,7 +115,7 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
             rows.Add(new NotificationItem { Id = agent, Name = agent, Detail = detail });
         }
         var week = runs.Where(r => r.StartedUtc >= now.AddDays(-7)).ToArray();
-        var totals = week.SelectMany(r => r.Metrics).GroupBy(m => m.Key, StringComparer.Ordinal)
+        var totals = week.SelectMany(r => r.Metrics).Where(m => !DeadlineCoverage.IsSnapshot(m.Key)).GroupBy(m => m.Key, StringComparer.Ordinal)
             .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}: {g.Sum(m => m.Value)}");
         rows.Add(new NotificationItem { Id = "weekly-totals", Name = "Last seven days",
             Detail = $"{week.Length} runs; {week.Sum(r => r.Considered)} considered; {week.Sum(r => r.Changed)} changed. " + string.Join("; ", totals) });

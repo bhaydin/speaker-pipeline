@@ -103,6 +103,52 @@
       "rationaleKeywords": ["conflict"]
     },
     {
+      "id": "nearby-preparation-and-commitment",
+      "description": "A nearby commitment and two new topics in the candidate month constrain preparation.",
+      "event": {
+        "slug": "fictional-winter-agentops",
+        "name": "Fictional Winter AgentOps Forum",
+        "eventType": "Conference",
+        "category": "Monitor",
+        "priority": "Medium",
+        "focusFit": ["AgentOps"],
+        "eventDateStart": "2027-01-24T00:00:00Z",
+        "cfpDeadline": "2027-01-12T00:00:00Z"
+      },
+      "context": {
+        "asOfUtc": "2027-01-01T00:00:00Z",
+        "committed": [
+          { "slug": "fictional-winter-meeting", "name": "Fictional Winter Meeting", "start": "2027-01-20T00:00:00Z" }
+        ],
+        "newTopicPrepsThisMonth": 2
+      },
+      "expectedRecommendation": "Monitor",
+      "rationaleKeywords": ["congestion"]
+    },
+    {
+      "id": "distant-preparation-and-commitment",
+      "description": "Current preparation counts and a distant commitment must not block a summer forum with an imminent deadline.",
+      "event": {
+        "slug": "fictional-summer-agentops",
+        "name": "Fictional Summer AgentOps Forum",
+        "eventType": "Conference",
+        "category": "Monitor",
+        "priority": "Medium",
+        "focusFit": ["AgentOps"],
+        "eventDateStart": "2027-07-24T00:00:00Z",
+        "cfpDeadline": "2027-01-12T00:00:00Z"
+      },
+      "context": {
+        "asOfUtc": "2027-01-01T00:00:00Z",
+        "committed": [
+          { "slug": "fictional-winter-meeting", "name": "Fictional Winter Meeting", "start": "2027-01-20T00:00:00Z" }
+        ],
+        "newTopicPrepsThisMonth": 2
+      },
+      "expectedRecommendation": "SubmitNow",
+      "rationaleKeywords": ["AgentOps"]
+    },
+    {
       "id": "context-clear-calendar-submitnow",
       "description": "Exit test: the same event with a clear calendar (no committed engagements, no blackouts) scores SubmitNow.",
       "event": {

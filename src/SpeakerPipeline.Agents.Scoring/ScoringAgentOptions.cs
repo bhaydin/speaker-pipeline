@@ -45,6 +45,8 @@ public sealed class ScoringAgentOptions
     /// agent batches and yields. Keeps token usage bounded.
     /// </summary>
     public int MaxCandidatesPerRun { get; set; } = 20;
+    /// <summary>Upper bound within the full run cap for expired, closed or previously passed candidates.</summary>
+    public int MaxInactiveCandidatesPerRun { get; set; } = 2;
     public bool CatalogEnabled { get; set; }
     public bool UseOpportunityState { get; set; }
     public int MaxCatalogTalksPerCandidate { get; set; } = 5;
