@@ -2,9 +2,13 @@ using SpeakerPipeline.Core;
 
 namespace SpeakerPipeline.Notifications;
 
+internal sealed record SourceTransition(string RunId, string? Alert, int Failures, int Empty);
+
 /// <summary>One independent streak per source. A valid empty response breaks a failure streak.</summary>
 internal sealed record SourceHealth(int Failures, int Empty, bool HasProduced, string LastRun, string? Alert)
 {
+    public SourceTransition[]? Pending { get; init; }
+
     internal static readonly (string Adapter, string Source)[] Sources =
     [
         ("SearchSource", "search"), ("WatchlistSource", "watchlist"), ("ConfsTechSource", "confs.tech"),
@@ -17,8 +21,12 @@ internal sealed record SourceHealth(int Failures, int Empty, bool HasProduced, s
         if (previous?.LastRun == runId) return previous;
         var errors = failed ? (previous?.Failures ?? 0) + 1 : 0;
         var empty = !failed && count == 0 && previous?.HasProduced == true ? previous.Empty + 1 : 0;
-        return new(errors, empty, count > 0 || previous?.HasProduced == true, runId,
-            errors >= 3 ? "failed" : empty >= Math.Max(1, emptyLimit) ? "no_yield" : null);
+        var alert = errors >= 3 ? "failed" : empty >= Math.Max(1, emptyLimit) ? "no_yield" : null;
+        return new(errors, empty, count > 0 || previous?.HasProduced == true, runId, alert)
+        {
+            Pending = alert == previous?.Alert ? previous?.Pending
+                : [.. previous?.Pending ?? [], new(runId, alert, errors, empty)],
+        };
     }
 
     public const string EmptyInventory = "source inventory empty";

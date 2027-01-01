@@ -26,25 +26,7 @@ public sealed class RunReporter(IOperationsApiClient operations, INotifier notif
             var measured = new Dictionary<string, long>(metrics);
             foreach (var (adapter, source) in SourceHealth.Sources)
             {
-                if (!measured.TryGetValue("source " + adapter, out var count)) continue;
-                var errors = issues.Where(i => i.Source == source).ToArray();
-                if (count == 0 && errors.Length == 0 && (source != "search" || measured.GetValueOrDefault("search queries") == 0)) continue;
-                var failedAll = count == 0 && errors.Any(i => i.Code is not ("empty_source" or "truncated" or "invalid_row")) &&
-                    (source != "search" || measured.GetValueOrDefault("search hit queries") + measured.GetValueOrDefault("search empty queries") == 0);
-                var key = "source-" + source.Replace('.', '-');
-                var previousSource = await operations.GetAsync("incidents", key, ct);
-                var priorSource = OperationState.Read<SourceHealth>(previousSource);
-                var state = SourceHealth.Observe(priorSource, run.RunId, failedAll, count, options?.Value.EmptySourceRunLimit ?? 7);
-                measured["failure streak " + source] = state.Failures;
-                measured["empty streak " + source] = state.Empty;
-                if (priorSource != state && await operations.SaveAsync(OperationState.Document("incidents", key, state, time.GetUtcNow()), previousSource?.Version, ct) is not null
-                    && state.Alert != priorSource?.Alert)
-                    await notifier.NotifyAsync(new Notification
-                    {
-                        Subject = $"Discovery source {source} — {state.Alert ?? "recovered"}",
-                        HtmlBody = $"Consecutive failures: {state.Failures}. Consecutive empty runs: {state.Empty}.",
-                        DeliveryKey = $"source-{key}-{run.RunId}",
-                    }, ct);
+                await ReportSourceAsync(run.RunId, adapter, source, measured, ct);
             }
             metrics = measured;
         }
@@ -85,6 +67,51 @@ public sealed class RunReporter(IOperationsApiClient operations, INotifier notif
         var saved = await operations.SaveAsync(OperationState.Document("incidents", id, transition, time.GetUtcNow()), previous?.Version, ct);
         if (saved is null) return;
         if (transition.Notify) await NotifyTransitionAsync(transition.Run, ct);
+    }
+
+    private async Task ReportSourceAsync(string runId, string adapter, string source, Dictionary<string, long> metrics, CancellationToken ct)
+    {
+        var key = "source-" + source.Replace('.', '-');
+        var row = await operations.GetAsync("incidents", key, ct);
+        var state = OperationState.Read<SourceHealth>(row);
+        var attempts = metrics.GetValueOrDefault(source == "search" ? "search queries" : "attempted reads " + source);
+        if (attempts > 0)
+        {
+            var successes = source == "search"
+                ? metrics.GetValueOrDefault("search hit queries") + metrics.GetValueOrDefault("search empty queries")
+                : metrics.GetValueOrDefault("successful reads " + source);
+            var observed = SourceHealth.Observe(state, runId, successes == 0, metrics.GetValueOrDefault("source " + adapter),
+                options?.Value.EmptySourceRunLimit ?? 7);
+            if (observed != state)
+            {
+                // Persist the observation and its exact notification intent together before contacting any lane.
+                row = await operations.SaveAsync(OperationState.Document("incidents", key, observed, time.GetUtcNow()), row?.Version, ct);
+                if (row is null) return;
+                state = observed;
+            }
+            metrics["failure streak " + source] = observed.Failures;
+            metrics["empty streak " + source] = observed.Empty;
+        }
+
+        // Even a skipped source may have an interrupted handoff. Deliver in order so a
+        // recovery cannot displace an unqueued failure. Replays use the original part keys.
+        if (state?.Pending is not { Length: > 0 } pending) return;
+        var queued = 0;
+        foreach (var transition in pending)
+        {
+            if (!await notifier.TryQueueAsync(new Notification
+            {
+                Subject = $"Discovery source {source} — {transition.Alert ?? "recovered"}",
+                HtmlBody = $"Consecutive failures: {transition.Failures}. Consecutive empty runs: {transition.Empty}.",
+                DeliveryKey = $"source-{key}-{transition.RunId}",
+            }, ct)) break;
+            queued++;
+        }
+        if (queued > 0)
+        {
+            var remaining = state with { Pending = queued == pending.Length ? null : pending[queued..] };
+            await operations.SaveAsync(OperationState.Document("incidents", key, remaining, time.GetUtcNow()), row!.Version, ct);
+        }
     }
 
     private Task NotifyTransitionAsync(AgentRunRecord run, CancellationToken ct)

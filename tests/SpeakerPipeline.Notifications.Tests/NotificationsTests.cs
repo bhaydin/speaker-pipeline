@@ -210,6 +210,42 @@ public class NotificationsTests
         Assert.Equal(2, lane.Sent.Count);
     }
 
+    [Fact]
+    public async Task Source_alert_survives_a_partial_outbox_failure_and_precedes_recovery_without_resending()
+    {
+        var api = new FakeApi();
+        var lane = new FakeLane(multipart: true);
+        var operations = new MemoryOperations();
+        var coordinator = new DeliveryCoordinator(operations, TimeProvider.System);
+        var notifier = new Notifier([lane], api, NullLogger<Notifier>.Instance, coordinator,
+            new NotificationOutbox(operations, coordinator, TimeProvider.System));
+        var reporter = new RunReporter(operations, notifier, TimeProvider.System);
+        async Task<string> Run(bool success)
+        {
+            var run = await reporter.StartAsync("discovery", default);
+            var metrics = new Dictionary<string, long> { ["scheduled discovery"] = 1, ["source WatchlistSource"] = 0,
+                ["attempted reads watchlist"] = 1, ["successful reads watchlist"] = success ? 1 : 0 };
+            await reporter.CompleteAsync(run, 0, 0, [], metrics: metrics);
+            return run.Document.Id;
+        }
+
+        await Run(false);
+        await Run(false);
+        operations.RejectWrite = doc => doc.Kind == "outbox" && OperationState.Read<OutboxEntry>(new(doc, "test"))!.DeliveryKey.EndsWith(":1");
+        var failure = await Run(false);
+        Assert.Single(lane.Sent);
+        var state = OperationState.Read<SourceHealth>(await operations.GetAsync("incidents", "source-watchlist"))!;
+        Assert.Equal(failure, Assert.Single(state.Pending!).RunId);
+        operations.RejectWrite = null;
+        var recovery = await Run(true);
+        await Run(true);
+        Assert.Equal(4, lane.Sent.Count);
+        Assert.All(lane.Sent.Take(2), n => Assert.Equal("source-source-watchlist-" + failure, n.DeliveryKey));
+        Assert.All(lane.Sent.Skip(2), n => Assert.Equal("source-source-watchlist-" + recovery, n.DeliveryKey));
+        Assert.Null(OperationState.Read<SourceHealth>(await operations.GetAsync("incidents", "source-watchlist"))!.Pending);
+        Assert.Equal(4, (await operations.ListAsync("outbox", DateTimeOffset.UnixEpoch)).Count);
+    }
+
     private sealed class FakeLane(bool enabled = true, bool throws = false, bool multipart = false) : INotificationLane
     {
         public IReadOnlyList<NotificationPart> Prepare(Notification notification) =>

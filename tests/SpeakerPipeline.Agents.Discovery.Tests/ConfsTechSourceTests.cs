@@ -10,6 +10,43 @@ namespace SpeakerPipeline.Agents.Discovery.Tests;
 public class ConfsTechSourceTests
 {
     [Fact]
+    public async Task A_valid_topic_with_only_expired_calls_is_a_successful_read_without_a_failure()
+    {
+        using var client = new HttpClient(new TopicHandler(_ => new(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent("""[{"name":"Expired","url":"https://example.test/","startDate":"2026-05-10","cfpEndDate":"2026-02-10"}]""")
+        }));
+        var diagnostics = new DiscoveryDiagnostics();
+        var source = new ConfsTechSource(client, Microsoft.Extensions.Options.Options.Create(new ConfsTechOptions
+        {
+            Enabled = true, IncludeNextYear = false, Topics = ["data"], RawBaseUrl = "https://feed.example",
+        }), new TestTime(DateTimeOffset.Parse("2033-01-01T05:00:00Z")), NullLogger<ConfsTechSource>.Instance, diagnostics);
+        Assert.Empty(await source.FetchAsync());
+        Assert.Empty(diagnostics.Snapshot());
+        Assert.Equal(1, diagnostics.AttemptedReads["attempted reads confs.tech"]);
+        Assert.Equal(1, diagnostics.SuccessfulReads["successful reads confs.tech"]);
+    }
+
+    [Fact]
+    public async Task Failed_topic_and_empty_topic_count_as_two_attempts_with_one_success()
+    {
+        using var client = new HttpClient(new TopicHandler(request => request.RequestUri!.AbsolutePath.EndsWith("data.json")
+            ? new(System.Net.HttpStatusCode.ServiceUnavailable)
+            : new(System.Net.HttpStatusCode.OK) { Content = new StringContent("[]") }));
+        var diagnostics = new DiscoveryDiagnostics();
+        var source = new ConfsTechSource(client, Microsoft.Extensions.Options.Options.Create(new ConfsTechOptions
+        {
+            Enabled = true, IncludeNextYear = false, Topics = ["data", "cloud"], RawBaseUrl = "https://feed.example",
+        }), new TestTime(DateTimeOffset.Parse("2033-01-01T05:00:00Z")), NullLogger<ConfsTechSource>.Instance, diagnostics);
+        Assert.Empty(await source.FetchAsync());
+        Assert.Equal(2, diagnostics.AttemptedReads["attempted reads confs.tech"]);
+        Assert.Equal(1, diagnostics.SuccessfulReads["successful reads confs.tech"]);
+        diagnostics.Reset();
+        Assert.Empty(diagnostics.AttemptedReads);
+        Assert.Empty(diagnostics.SuccessfulReads);
+    }
+
+    [Fact]
     public void Explicit_topics_replace_defaults_and_watch_targets_are_bound_once()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

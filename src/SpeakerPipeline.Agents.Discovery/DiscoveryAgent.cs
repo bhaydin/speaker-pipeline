@@ -334,7 +334,8 @@ public sealed partial class DiscoveryAgent
             Dropped = dropped,
             ShortlistSkips = new Dictionary<string, int>(_diagnostics.ShortlistSkips, StringComparer.Ordinal),
             CandidatesBySource = bySource,
-            SourceMetrics = new Dictionary<string, long>(sourceMetrics.Metrics) { ["pending edition reviews"] = reviews?.Pending ?? 0 },
+            SourceMetrics = new Dictionary<string, long>(sourceMetrics.Metrics.Concat(_diagnostics.AttemptedReads)
+                .Concat(_diagnostics.SuccessfulReads)) { ["pending edition reviews"] = reviews?.Pending ?? 0 },
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
             UsageComplete = usageComplete,

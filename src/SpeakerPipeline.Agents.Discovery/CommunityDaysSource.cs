@@ -26,9 +26,12 @@ public sealed class CommunityDaysSource(HttpClient http, IOptions<CommunityDaysO
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         try
         {
+            // Session initialization is part of the first logical directory read.
+            diagnostics.CountReadAttempt(Source);
             await session.InitializeAsync(timeout.Token);
             for (var i = 0; i < budget && windows.TryDequeue(out var window); i++)
             {
+                if (i > 0) diagnostics.CountReadAttempt(Source);
                 var page = await session.ListAsync(window.From, window.To, timeout.Token);
                 var events = page.GetProperty("events");
                 var more = page.GetProperty("more").GetBoolean();
@@ -38,6 +41,7 @@ public sealed class CommunityDaysSource(HttpClient http, IOptions<CommunityDaysO
                     if (Map(row, window.From, window.To, now) is { } candidate)
                         candidates.TryAdd(candidate.Url, candidate);
                 }
+                diagnostics.CountSuccessfulRead(Source);
                 if (!more) continue;
                 // There is no cursor. Both inclusive halves must be inspected; shared rows from the parent are deduplicated.
                 if (window.From == window.To) { incomplete = true; continue; }

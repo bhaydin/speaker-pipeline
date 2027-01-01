@@ -55,6 +55,7 @@ public sealed class ConfsTechSource(
                 var url = $"{_options.RawBaseUrl.TrimEnd('/')}/{year}/{topic}.json";
                 try
                 {
+                    diagnostics?.CountReadAttempt("confs.tech");
                     using var resp = await http.GetAsync(url, ct);
                     if (!resp.IsSuccessStatusCode)
                     {
@@ -67,10 +68,9 @@ public sealed class ConfsTechSource(
 
                     var json = await resp.Content.ReadAsStringAsync(ct);
                     var parsed = JsonSerializer.Deserialize<List<ConfsTechEntry>>(json, JsonOpts);
-                    if (parsed is not null)
-                    {
-                        entries.AddRange(parsed.Select(entry => entry with { FeedUrl = url }));
-                    }
+                    if (parsed is null) throw new JsonException("Expected a topic array.");
+                    entries.AddRange(parsed.Select(entry => entry with { FeedUrl = url }));
+                    diagnostics?.CountSuccessfulRead("confs.tech");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
@@ -81,7 +81,7 @@ public sealed class ConfsTechSource(
         }
 
         var candidates = BuildCandidates(entries, now, _options);
-        if (entries.Count == 0) diagnostics?.Add("confs.tech", "empty_source");
+        if (entries.Count == 0 && topics.Length > 0) diagnostics?.Add("confs.tech", "empty_source");
         logger.LogInformation("confs.tech: {Entries} entries -> {Candidates} candidates", entries.Count, candidates.Count);
         return candidates;
     }

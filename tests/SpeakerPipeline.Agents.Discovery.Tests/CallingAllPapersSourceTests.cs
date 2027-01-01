@@ -104,6 +104,20 @@ public sealed class CallingAllPapersSourceTests
     }
 
     [Fact]
+    public async Task Valid_filtered_feed_records_a_successful_read_but_disabled_adapter_does_not()
+    {
+        var past = Edition("past", "Example AI") with { dateCfpEnd = "2026-12-04T17:00:00Z" };
+        var diagnostics = new DiscoveryDiagnostics();
+        var handler = new FeedHandler(() => Feed(past));
+        Assert.Empty(await Source(handler, diagnostics).FetchAsync());
+        Assert.Empty(diagnostics.Snapshot());
+        Assert.Equal(1, diagnostics.SuccessfulReads["successful reads calling-all-papers"]);
+        diagnostics.Reset();
+        Assert.Empty(await Source(handler, diagnostics, enabled: false).FetchAsync());
+        Assert.Empty(diagnostics.SuccessfulReads);
+    }
+
+    [Fact]
     public async Task Rejects_closed_unopened_past_unsafe_or_malformed_calls_and_preserves_valid_rows()
     {
         var valid = Edition("one", "Example AI");

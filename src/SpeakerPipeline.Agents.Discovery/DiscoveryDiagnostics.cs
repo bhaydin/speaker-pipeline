@@ -7,6 +7,20 @@ public sealed class DiscoveryDiagnostics
 {
     private readonly List<RunIssue> _issues = [];
     private readonly Dictionary<string, int> _shortlistSkips = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _attemptedReads = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, long> AttemptedReads => _attemptedReads;
+    public void CountReadAttempt(string source)
+    {
+        var key = "attempted reads " + source;
+        _attemptedReads[key] = _attemptedReads.GetValueOrDefault(key) + 1;
+    }
+    private readonly Dictionary<string, long> _successfulReads = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, long> SuccessfulReads => _successfulReads;
+    public void CountSuccessfulRead(string source)
+    {
+        var key = "successful reads " + source;
+        _successfulReads[key] = _successfulReads.GetValueOrDefault(key) + 1;
+    }
     public IReadOnlyDictionary<string, int> ShortlistSkips => _shortlistSkips;
     public int SearchAttempts { get; private set; }
     public int SearchEmptyQueries { get; private set; }
@@ -29,6 +43,8 @@ public sealed class DiscoveryDiagnostics
     {
         _issues.Clear();
         _shortlistSkips.Clear();
+        _attemptedReads.Clear();
+        _successfulReads.Clear();
         SearchAttempts = 0;
         SearchEmptyQueries = 0;
         SearchHitQueries = 0;
