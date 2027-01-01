@@ -90,7 +90,10 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
         return local.Hour >= 22 || local.Hour < 7;
     }
 
+    private const string EmptyInventory = "source inventory empty";
+
     private static bool IsSourceSnapshot(string key) =>
+        key == EmptyInventory ||
         key.StartsWith("owner declined from ", StringComparison.Ordinal) ||
         key.StartsWith("eligible 14d from ", StringComparison.Ordinal) ||
         key.StartsWith("declined 14d from ", StringComparison.Ordinal) ||
@@ -124,7 +127,7 @@ public sealed class PipelineHealth(IOperationsApiClient operations, TimeProvider
                 // A run can finish without reading the board. Keep the most recent observed cohort together.
                 var inventory = runs.Where(r => r.Agent == agent && r.CompletedUtc.HasValue && r.Metrics.Keys.Any(IsSourceSnapshot))
                     .MaxBy(r => r.CompletedUtc);
-                if (inventory?.CompletedUtc is { } at)
+                if (inventory?.CompletedUtc is { } at && !inventory.Metrics.ContainsKey(EmptyInventory))
                     detail += $" Source inventory {TimeZoneInfo.ConvertTime(at, Zone):MMM d HH:mm}: " +
                         string.Join("; ", inventory.Metrics.Where(m => IsSourceSnapshot(m.Key)).Select(m => $"{m.Key}: {m.Value}"));
             }

@@ -404,6 +404,15 @@ public partial class DiscoveryAgentTests
     private sealed record LegacyEvent(string Slug, LegacySource? SourceSeenOn);
 
     [Fact]
+    public void Empty_inventory_is_distinct_from_an_unobserved_board()
+    {
+        var source = new DiscoverySourceMetrics();
+        Assert.Empty(source.Metrics);
+        source.ObserveBoard([], DateTimeOffset.UtcNow);
+        Assert.Equal(1, source.Metrics["source inventory empty"]);
+    }
+
+    [Fact]
     public void Source_decline_share_uses_full_observation_windows_and_only_recorded_owner_actions()
     {
         var now = new DateTimeOffset(2027, 2, 1, 12, 0, 0, TimeSpan.Zero);

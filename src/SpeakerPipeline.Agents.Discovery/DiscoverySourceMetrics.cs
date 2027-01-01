@@ -12,6 +12,8 @@ internal sealed class DiscoverySourceMetrics
 
     public void ObserveBoard(IReadOnlyList<OpportunityRecord> board, DateTimeOffset now)
     {
+        // An empty observation supersedes previous inventory. An unavailable board emits no snapshot.
+        if (board.Count == 0) _metrics["source inventory empty"] = 1;
         foreach (var group in board.GroupBy(o => Publisher(o.Event)))
         {
             long eligible = 0, earlyDeclines = 0, declines = 0;

@@ -64,6 +64,24 @@ public sealed class PipelineHealthTests
     }
 
     [Fact]
+    public async Task Observed_empty_inventory_clears_prior_source_metrics_without_showing_the_marker()
+    {
+        var now = DateTimeOffset.Parse("2026-10-19T13:00:00Z");
+        var store = new MemoryOperations();
+        var previous = new AgentRunRecord { RunId = "previous", Agent = "discovery", StartedUtc = now.AddDays(-1),
+            CompletedUtc = now.AddDays(-1), Metrics = new Dictionary<string, long> { ["owner declined from Search"] = 1 } };
+        var empty = new AgentRunRecord { RunId = "empty", Agent = "discovery", StartedUtc = now, CompletedUtc = now,
+            Metrics = new Dictionary<string, long> { ["source inventory empty"] = 1, ["new from Search"] = 2 } };
+        await store.SaveAsync(OperationState.Document("runs", previous.RunId, previous, previous.StartedUtc));
+        await store.SaveAsync(OperationState.Document("runs", empty.RunId, empty, now));
+
+        var rows = (await new PipelineHealth(store, new FixedTime(now)).BuildAsync(default)).Groups.Single().Items;
+        Assert.DoesNotContain("owner declined from Search", rows.Single(r => r.Id == "discovery").Detail);
+        Assert.DoesNotContain(rows, row => row.Detail.Contains("source inventory empty", StringComparison.Ordinal));
+        Assert.Contains("new from Search: 2", rows.Single(r => r.Id == "weekly-totals").Detail);
+    }
+
+    [Fact]
     public void Cost_requires_explicit_deployment_rates_and_complete_actual_usage()
     {
         var options = new NotificationOptions { ModelPricing = new() { ["deployment"] = new()
