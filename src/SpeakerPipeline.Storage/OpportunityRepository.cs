@@ -151,9 +151,17 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
                 return current;
             }
             var id = HistoryId(now, request.IdempotencyKey);
+            // Classify against the row that actually won the conditional write. A failed
+            // snapshot read or run completion must not lose a committed daily alert.
+            var priorVerdict = current.SystemVerdict ?? current.LatestDecision?.Recommendation;
+            EventCategory? priorCategory = priorVerdict.HasValue ? ScoringMap.ToCategory(priorVerdict.Value)
+                : string.IsNullOrWhiteSpace(current.Event.DecidedByAgent) ? null : OpportunityMapping.ToLegacy(current.Status);
+            var announce = request.DailyPass && decision.Recommendation is Recommendation.SubmitNow or Recommendation.Outreach
+                && priorCategory != ScoringMap.ToCategory(decision.Recommendation);
             var updated = current with
             {
                 SystemVerdict = decision.Recommendation, LatestDecision = decision, LatestDecisionId = id,
+                DailyNotice = announce ? new DailyScoreNotice(id, priorCategory) : null,
                 Event = current.Event with { NextAction = decision.Rationale, DecidedByAgent = decision.DecidedByAgent },
             };
             var history = new OpportunityHistoryEntry

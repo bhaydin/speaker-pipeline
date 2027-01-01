@@ -41,6 +41,9 @@ public sealed class NotificationOutbox(IOperationsApiClient operations, Delivery
                 ?? throw new InvalidOperationException("Outbox identity could not be persisted.");
         }
         var pending = OperationState.Read<OutboxEntry>(document)!;
+        // A replay after an interrupted run can encounter an already delivered part.
+        // Its lane receipt is complete. Do not rewrite attempts or log a new send.
+        if (pending.Status == "Completed") return new("Completed");
         // Repeated run/health notifications reuse this identity. Honor both failure
         // backoff and an active worker lease before reaching the delivery coordinator.
         // RetryAsync owns its freshly claimed lease and calls AttemptAsync directly.

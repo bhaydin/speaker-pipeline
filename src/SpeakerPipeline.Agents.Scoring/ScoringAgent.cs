@@ -64,11 +64,7 @@ public sealed class ScoringAgent
 
     private static Tier Classify(EventRecord ev, OpportunityRecord? prior, DateTimeOffset now)
     {
-        if (ev.CfpStatus == CfpStatus.Closed ||
-            (ev.CfpEvidence?.DeadlinePrecision == CfpDeadlinePrecision.DateOnly
-                ? ev.CfpDeadline?.Date < now.ToOffset(TimeSpan.FromHours(-12)).Date
-                : ev.CfpDeadline <= now) ||
-            (ev.EventDateEnd ?? ev.EventDateStart)?.Date < now.UtcDateTime.Date ||
+        if (DeadlineCoverage.IsPast(ev, now) ||
             prior?.Status == OpportunityStatus.NotPursuing || ev.Category == EventCategory.Pass)
             return Tier.Inactive;
         return ev.CfpDeadline <= now.AddDays(60) ? Tier.Urgent : Tier.Other;
@@ -157,7 +153,7 @@ public sealed class ScoringAgent
                 // Capture the prior state before posting the decision overwrites it.
                 var prior = candidate.Prior;
                 var classified = prior?.SystemVerdict is { } systemVerdict ? ev with { Category = ScoringMap.ToCategory(systemVerdict) } : ev;
-                var committed = await ScoreThenPost(ev, talks, context, catalog, feedback, budget, candidate.Input, prior?.LatestDecision, ct);
+                var committed = await ScoreThenPost(ev, talks, context, catalog, feedback, budget, candidate.Input, prior?.LatestDecision, daily, ct);
                 if (committed is not null) verdicts.Add(ClassifyChange(classified, committed) with { Event = ev });
                 else cached++;
                 deferred[candidate.Tier]--;
@@ -180,7 +176,8 @@ public sealed class ScoringAgent
 
     private async Task<ScoringDecision?> ScoreThenPost(
         EventRecord ev, IReadOnlyList<TalkRecord> talks, PipelineContext context, CatalogSnapshot? catalog,
-        IReadOnlyList<OpportunityHistoryEntry> feedback, ScoringRunBudget budget, ScoringInput input, ScoringDecision? priorDecision, CancellationToken ct)
+        IReadOnlyList<OpportunityHistoryEntry> feedback, ScoringRunBudget budget, ScoringInput input, ScoringDecision? priorDecision,
+        bool daily, CancellationToken ct)
     {
         var decision = await ScoreCoreAsync(ev, talks, context, ct, catalog, feedback, budget, input, priorDecision);
         try
@@ -201,7 +198,7 @@ public sealed class ScoringAgent
             var persisted = await _opportunities.PostOpportunityDecisionAsync(new OpportunityScoringRequest
             {
                 Decision = decision, ExpectedETag = ev.ETag, ScoringInputRevision = ev.ScoringInputRevision,
-                IdempotencyKey = $"score-{Guid.NewGuid():N}"
+                IdempotencyKey = $"score-{Guid.NewGuid():N}", DailyPass = daily
             }, ct);
             // A concurrent pass can win with a different verdict for the same input.
             if (persisted.LatestDecision is not { } saved || saved.DecidedAtUtc != decision.DecidedAtUtc

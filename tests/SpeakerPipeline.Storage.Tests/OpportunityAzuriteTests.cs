@@ -9,6 +9,38 @@ namespace SpeakerPipeline.Storage.Tests;
 public sealed class OpportunityAzuriteTests
 {
     [MaintenanceAzuriteFact]
+    public async Task Daily_notice_commits_with_the_winning_decision_and_excludes_weekly_and_unchanged_scores()
+    {
+        var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));
+        await table.CreateAsync();
+        try
+        {
+            var repository = new OpportunityRepository(table, TimeProvider.System);
+            var row = await repository.UpsertFactsAsync(Event());
+            OpportunityScoringRequest Request(Recommendation verdict, string input, bool daily = true)
+            {
+                var command = Score(row);
+                return command with { DailyPass = daily, Decision = command.Decision with
+                    { Recommendation = verdict, InputFingerprint = input, InputRevision = "1", DecidedByAgent = "fixture" } };
+            }
+            var first = Request(Recommendation.SubmitNow, "first");
+            row = await repository.ApplyDecisionAsync(first);
+            Assert.Equal(new DailyScoreNotice(row.LatestDecisionId!, null), (await repository.GetAsync(row.Slug))!.DailyNotice);
+            var raced = await repository.ApplyDecisionAsync(Request(Recommendation.Monitor, "first"));
+            Assert.Equal(row.DailyNotice, raced.DailyNotice);
+            row = await repository.ApplyDecisionAsync(Request(Recommendation.SubmitNow, "second"));
+            Assert.Null(row.DailyNotice);
+            row = await repository.ApplyDecisionAsync(Request(Recommendation.Outreach, "third"));
+            Assert.Equal(new DailyScoreNotice(row.LatestDecisionId!, EventCategory.SubmitNow), row.DailyNotice);
+            row = await repository.ApplyDecisionAsync(Request(Recommendation.SubmitNow, "weekly", daily: false));
+            Assert.Null(row.DailyNotice);
+            Assert.NotNull((await repository.ApplyDecisionAsync(first)).DailyNotice);
+            Assert.Null((await repository.GetAsync(row.Slug))!.DailyNotice);
+        }
+        finally { await table.DeleteAsync(); }
+    }
+
+    [MaintenanceAzuriteFact]
     public async Task Overlapping_scoring_runs_commit_one_verdict_for_identical_inputs()
     {
         var table = Tables().GetTableClient("O" + Guid.NewGuid().ToString("n"));

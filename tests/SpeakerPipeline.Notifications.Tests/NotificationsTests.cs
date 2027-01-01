@@ -190,8 +190,30 @@ public class NotificationsTests
 
     // --- fakes ---------------------------------------------------------------
 
-    private sealed class FakeLane(bool enabled = true, bool throws = false) : INotificationLane
+    [Fact]
+    public async Task Resuming_a_multipart_delivery_logs_once_after_the_remaining_part_succeeds()
     {
+        var api = new FakeApi();
+        var lane = new FakeLane(multipart: true);
+        var operations = new MemoryOperations();
+        var coordinator = new DeliveryCoordinator(operations, TimeProvider.System);
+        var outbox = new NotificationOutbox(operations, coordinator, TimeProvider.System);
+        var notifier = new Notifier([lane], api, NullLogger<Notifier>.Instance, coordinator, outbox);
+        var message = Sample() with { DeliveryKey = "daily-score-fixture" };
+        await outbox.DeliverAsync("daily-score-fixture:Email:0", lane, lane.Prepare(message)[0], default);
+        Assert.Single(lane.Sent);
+        await notifier.NotifyAsync(message);
+        Assert.Single(api.Log);
+        Assert.Equal(2, lane.Sent.Count);
+        await notifier.NotifyAsync(message);
+        Assert.Single(api.Log);
+        Assert.Equal(2, lane.Sent.Count);
+    }
+
+    private sealed class FakeLane(bool enabled = true, bool throws = false, bool multipart = false) : INotificationLane
+    {
+        public IReadOnlyList<NotificationPart> Prepare(Notification notification) =>
+            multipart ? [new("0", notification), new("1", notification)] : [new("0", notification)];
         public NotificationChannel Channel => NotificationChannel.Email;
         public bool IsEnabled => enabled;
         public List<Notification> Sent { get; } = [];

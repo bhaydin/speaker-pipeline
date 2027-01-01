@@ -32,14 +32,23 @@ public sealed record DeadlineCoverage(int Due, int MissingDecision, int BeforeNe
         return today > now ? today : today.AddDays(1);
     }
 
+    // A date-only listing has no closing instant. Keep it in triage until the last
+    // possible local day ends. This does not establish that the call is open.
+    public static bool HasExpired(EventRecord ev, DateTimeOffset now) =>
+        ev.CfpDeadline is { } cutoff && (ev.CfpEvidence is { DeadlinePrecision: CfpDeadlinePrecision.DateOnly } evidence &&
+            evidence.Deadline == cutoff ? cutoff.Date < now.ToOffset(TimeSpan.FromHours(-12)).Date : cutoff <= now);
+
+    public static bool IsPast(EventRecord ev, DateTimeOffset now) =>
+        ev.CfpStatus == CfpStatus.Closed || HasExpired(ev, now) ||
+        (ev.EventDateEnd ?? ev.EventDateStart)?.Date < now.UtcDateTime.Date;
+
     public static DeadlineCoverage Measure(IEnumerable<OpportunityRecord> records, DateTimeOffset now)
     {
         var next = NextRun(now);
         int due = 0, missing = 0, atRisk = 0, never = 0, evidence = 0;
         foreach (var record in records)
         {
-            if (!IsEligible(record) || record.Event.CfpStatus == CfpStatus.Closed || record.Event.CfpDeadline <= now ||
-                (record.Event.EventDateEnd ?? record.Event.EventDateStart)?.Date < now.UtcDateTime.Date) continue;
+            if (!IsEligible(record) || IsPast(record.Event, now)) continue;
             if (record.LatestDecision is null) never++;
             if (record.Event.CfpDeadline is not { } deadline || deadline > now.AddDays(14)) continue;
             due++;

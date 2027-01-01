@@ -27,14 +27,25 @@ internal static class ScoringNotification
             .ToDictionary(d => d.Decision.EventSlug);
         foreach (var item in snapshot)
         {
-            if (!fresh.TryGetValue(item.Slug, out var scored)
-                || OpportunityNotificationPolicy.SnapshotVerdict(item, now) != scored.Decision.Recommendation
-                || item.LatestDecision?.InputFingerprint != scored.Decision.InputFingerprint) continue;
+            if (item.LatestDecision is not { } decision || DeadlineCoverage.IsPast(item.Event, now) ||
+                decision.Recommendation is not (Recommendation.SubmitNow or Recommendation.Outreach) ||
+                OpportunityNotificationPolicy.SnapshotVerdict(item, now) != decision.Recommendation) continue;
+            if (item.DailyNotice is { } pending)
+            {
+                if (pending.DecisionId != item.LatestDecisionId || pending.DecisionId == item.LastSeenDecisionId ||
+                    !DeadlineCoverage.IsCurrent(item)) continue;
+                if (pending.PriorCategory is { } prior)
+                    changes[item.Slug] = new(prior, decision.Recommendation, decision.ChangeReason);
+                else changes.Remove(item.Slug);
+            }
+            else if (!fresh.TryGetValue(item.Slug, out var scored) ||
+                     decision.Recommendation != scored.Decision.Recommendation ||
+                     decision.InputFingerprint != scored.Decision.InputFingerprint) continue;
             var notice = OpportunitySnapshotDigest.Build([item], changes, now);
             await notifier.NotifyAsync(notice with
             {
-                Subject = $"New opportunity recommendation — {scored.Decision.Recommendation}",
-                DeliveryKey = "daily-score-" + OperationState.Key($"{item.Slug}/{item.LatestDecisionId ?? scored.Decision.InputFingerprint}"),
+                Subject = $"New opportunity recommendation — {decision.Recommendation}",
+                DeliveryKey = "daily-score-" + OperationState.Key($"{item.Slug}/{item.LatestDecisionId ?? decision.InputFingerprint}"),
             }, ct);
         }
     }

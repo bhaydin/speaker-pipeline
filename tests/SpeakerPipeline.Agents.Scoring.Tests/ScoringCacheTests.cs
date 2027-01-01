@@ -229,6 +229,7 @@ public sealed class ScoringCacheTests
         Assert.Empty((await scorer.RunWithReportAsync(daily: true)).Decisions);
         Assert.Equal("later", Assert.Single((await scorer.RunWithReportAsync()).Decisions).Decision.EventSlug);
         Assert.Equal(6, chat.CapturedMessages.Count);
+        Assert.Equal([false, false, true, true, true, false], opportunities.DailyFlags);
     }
 
     [Theory]
@@ -296,6 +297,7 @@ public sealed class ScoringCacheTests
 
     private sealed class MemoryOpportunities(FakeApiClient api) : IOpportunityApiClient
     {
+        public List<bool> DailyFlags { get; } = [];
         public Dictionary<string, OpportunityRecord> Records { get; } = api.Candidates.ToDictionary(e => e.Slug, e => new OpportunityRecord { Event = e, ETag = e.ETag! });
         public Task<IReadOnlyList<OpportunityRecord>> GetOpportunitiesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityRecord>>(Records.Values.ToArray());
         public Task<OpportunityRecord?> GetOpportunityAsync(string slug, CancellationToken ct = default) => Task.FromResult(Records.GetValueOrDefault(slug));
@@ -303,6 +305,7 @@ public sealed class ScoringCacheTests
         public Task<IReadOnlyList<OpportunityHistoryEntry>> GetOpportunityHistoryAsync(string slug, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OpportunityHistoryEntry>>([]);
         public Task<OpportunityRecord> PostOpportunityDecisionAsync(OpportunityScoringRequest request, CancellationToken ct = default)
         {
+            DailyFlags.Add(request.DailyPass);
             var updated = Records[request.Decision.EventSlug] with { LatestDecision = request.Decision, SystemVerdict = request.Decision.Recommendation };
             Records[updated.Slug] = updated;
             return Task.FromResult(updated);
