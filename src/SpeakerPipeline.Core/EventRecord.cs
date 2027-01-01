@@ -43,6 +43,13 @@ public sealed record EventRecord
     /// <summary>First discovery directory, including publishers introduced after the original source enum.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DiscoveryDirectory { get; init; }
+    /// <summary>First discovery attribution, kept separate from later organizer checks and legacy source enums.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DiscoverySource { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? DiscoveryFirstSeenUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DiscoveryListingUrl { get; init; }
     public DateTimeOffset? LastVerifiedUtc { get; init; }
     public bool DoNotResurface { get; init; }
 

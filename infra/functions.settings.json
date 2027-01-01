@@ -14,7 +14,7 @@
   "SessionizeGroups__Enabled": "true",
   "Search__Endpoint": "https://www.googleapis.com/customsearch/v1",
   "Search__MaxResultsPerQuery": "10",
-  "Search__MaxQueriesPerRun": "14",
+  "Search__MaxQueriesPerRun": "16",
   "Search__MinCandidateConfidence": "0.65",
   "Search__RespectRobots": "true",
   "Search__DateRestrict": "m2",
@@ -31,5 +31,7 @@
   "Search__Queries__10": "site:sessionize.com \"AI\" \"Call for Speakers\" \"United States\"",
   "Search__Queries__11": "site:sessionize.com inurl:cfs \"Microsoft\"",
   "Search__Queries__12": "site:sessionize.com inurl:cfs \"AI\"",
-  "Search__Queries__13": "site:papercall.io \"Azure\" OR \"AI\" OR \"Copilot\""
+  "Search__Queries__13": "site:papercall.io \"Azure\" OR \"AI\" OR \"Copilot\"",
+  "Search__Queries__14": "\"call for speakers\" conference \"AI engineering\" OR \"AI agents\"",
+  "Search__Queries__15": "\"call for proposals\" conference AI manufacturing OR \"financial services\" OR legal"
 }

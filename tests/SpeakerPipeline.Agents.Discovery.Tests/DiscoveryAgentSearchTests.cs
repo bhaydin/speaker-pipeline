@@ -130,6 +130,10 @@ public partial class DiscoveryAgentTests
         Assert.NotNull(found);
         Assert.True(CfpAvailability.IsConfirmedOpen(found, ReplayClock.GetUtcNow()));
         Assert.Equal("Discovered via search", found.StatusDetail);
+        Assert.Equal("Search", found.DiscoverySource);
+        Assert.Equal(ReplayClock.GetUtcNow(), found.DiscoveryFirstSeenUtc);
+        Assert.Equal(Organizer, found.DiscoveryListingUrl);
+        Assert.Equal(1, recovered.Funnel.SourceMetrics["new from Search"]);
         Assert.False(pages.SawAuthorization);
     }
 

@@ -82,6 +82,9 @@ public sealed record DiscoveryFunnel
     /// <summary>Source name → candidate count, so fuel provenance is visible.</summary>
     public IReadOnlyDictionary<string, int> CandidatesBySource { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>Attributed writes for this run and owner decline snapshots for observable cohorts.</summary>
+    public IReadOnlyDictionary<string, long> SourceMetrics { get; init; } = new Dictionary<string, long>();
+
     // --- Cost levers -------------------------------------------------------
     public long InputTokens { get; init; }
     public long OutputTokens { get; init; }

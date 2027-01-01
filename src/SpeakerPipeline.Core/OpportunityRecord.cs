@@ -34,6 +34,7 @@ public sealed record OpportunityRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProposedTalkAngle { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OwnerNextAction { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DeclineReason { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? FirstOwnerDeclinedAtUtc { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? RevisitYear { get; init; }
     public bool DoNotResurface { get; init; }
     public bool RepeatTalkOverride { get; init; }

@@ -232,6 +232,9 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
         var facts = record with
         {
             Category = current.Event.Category, Priority = current.Event.Priority, DoNotResurface = current.DoNotResurface,
+            DiscoverySource = current.Event.DiscoverySource ?? record.DiscoverySource,
+            DiscoveryFirstSeenUtc = current.Event.DiscoveryFirstSeenUtc ?? record.DiscoveryFirstSeenUtc,
+            DiscoveryListingUrl = current.Event.DiscoveryListingUrl ?? record.DiscoveryListingUrl,
             NextAction = current.Event.NextAction, DecidedByAgent = current.Event.DecidedByAgent,
             ETag = null, ScoringInputRevision = 0, RepeatTalkOverride = current.RepeatTalkOverride, RecordedSubmissionStatus = null,
         };
@@ -244,6 +247,7 @@ internal sealed partial class OpportunityRepository(TableClient client, TimeProv
     private static string ScoringFacts(EventRecord facts) => JsonSerializer.Serialize(facts with
     {
         LastVerifiedUtc = null,
+        DiscoverySource = null, DiscoveryFirstSeenUtc = null, DiscoveryListingUrl = null,
         CfpEvidence = facts.CfpEvidence is { } evidence ? evidence with { CheckedAtUtc = default } : null,
     }, Json);
 

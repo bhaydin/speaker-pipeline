@@ -1,6 +1,8 @@
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using SpeakerPipeline.Agents.Discovery;
 using SpeakerPipeline.Core;
 
@@ -382,11 +384,61 @@ public partial class DiscoveryAgentTests
         Assert.Equal(url, saved.CfpEvidence!.SourceUrl);
         Assert.Null(saved.SourceSeenOn);
         Assert.Equal("CommunityDays", saved.DiscoveryDirectory);
+        Assert.Equal("CommunityDays", saved.DiscoverySource);
+        Assert.Equal(listing, saved.DiscoveryListingUrl);
+        Assert.NotNull(saved.DiscoveryFirstSeenUtc);
+        Assert.Equal(1, report.Funnel.SourceMetrics["new from CommunityDays"]);
+        Assert.Equal(1, report.Funnel.SourceMetrics["updated from CommunityDays"]);
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
+        var legacy = JsonSerializer.Deserialize<LegacyEvent>(JsonSerializer.Serialize(saved, json), json);
+        Assert.Equal(saved.Slug, legacy!.Slug);
+        Assert.Null(legacy.SourceSeenOn);
         Assert.True(saved.CfpEvidence.IsOrganizerSource);
         Assert.Equal(CfpDeadlinePrecision.DateOnly, saved.CfpEvidence.DeadlinePrecision);
         Assert.Equal("January 15", saved.CfpEvidence.DeadlineText);
         Assert.Contains(listing, saved.EditionSourceUrls!);
         Assert.Equal(0, (await agent.RunAsync()).Funnel.New);
+    }
+
+    private enum LegacySource { Sessionize, PaperCall, CfpNinja, Meetup, GlobalAI, ConfsTech, Direct, Manual }
+    private sealed record LegacyEvent(string Slug, LegacySource? SourceSeenOn);
+
+    [Fact]
+    public void Empty_inventory_is_distinct_from_an_unobserved_board()
+    {
+        var source = new DiscoverySourceMetrics();
+        Assert.Empty(source.Metrics);
+        source.ObserveBoard([], DateTimeOffset.UtcNow);
+        Assert.Equal(1, source.Metrics["source inventory empty"]);
+    }
+
+    [Fact]
+    public void Source_decline_share_uses_full_observation_windows_and_only_recorded_owner_actions()
+    {
+        var now = new DateTimeOffset(2027, 2, 1, 12, 0, 0, TimeSpan.Zero);
+        OpportunityRecord Row(string slug) => new()
+        {
+            Event = Event(slug, EventCategory.Monitor) with
+            {
+                DiscoverySource = "CallingAllPapers", DiscoveryFirstSeenUtc = now.AddDays(-28)
+            }
+        };
+        var recent = Row("recent");
+        var untracked = Row("unknown");
+        var source = new DiscoverySourceMetrics();
+        source.ObserveBoard([
+            Row("early") with { FirstOwnerDeclinedAtUtc = now.AddDays(-14), UserTouchedAtUtc = now },
+            Row("late") with { FirstOwnerDeclinedAtUtc = now.AddDays(-13) },
+            Row("pass") with { SystemVerdict = Recommendation.Pass },
+            recent with { Event = recent.Event with { DiscoveryFirstSeenUtc = now.AddDays(-2) }, FirstOwnerDeclinedAtUtc = now },
+            untracked with { Event = untracked.Event with { DiscoveryFirstSeenUtc = null, DiscoverySource = "private-marker" } },
+        ], now);
+        Assert.Equal(3, source.Metrics["owner declined from CallingAllPapers"]);
+        Assert.Equal(3, source.Metrics["eligible 14d from CallingAllPapers"]);
+        Assert.Equal(1, source.Metrics["declined 14d from CallingAllPapers"]);
+        Assert.Equal(3333, source.Metrics["decline basis points 14d from CallingAllPapers"]);
+        Assert.DoesNotContain("decline basis points 14d from unknown", source.Metrics.Keys);
+        Assert.DoesNotContain(source.Metrics.Keys, key => key.Contains("private-marker", StringComparison.Ordinal));
     }
 
     [Fact]

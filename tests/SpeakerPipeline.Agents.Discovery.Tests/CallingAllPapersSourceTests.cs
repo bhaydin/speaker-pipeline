@@ -55,7 +55,7 @@ public sealed class CallingAllPapersSourceTests
     }
 
     [Fact]
-    public async Task Bounded_selection_uses_topics_and_geography_then_deadline_without_degrading_source_health()
+    public async Task Bounded_selection_favors_relevance_then_breaks_ties_by_geography_without_degrading_source_health()
     {
         var overseas = Edition("topic-only", "Azure Conference");
         var nearby = Edition("nearby", "Software Showcase") with { location = "Example, WI, US" };
@@ -64,9 +64,21 @@ public sealed class CallingAllPapersSourceTests
         var server = new FeedHandler(() => Feed(overseas, nearby, remote, unrelated));
         var diagnostics = new DiscoveryDiagnostics();
         var results = await Source(server, diagnostics, limit: 2).FetchAsync();
-        Assert.Collection(results, first => Assert.Equal(remote.uri, first.Url), second => Assert.Equal(nearby.uri, second.Url));
+        Assert.Collection(results, first => Assert.Equal(remote.uri, first.Url), second => Assert.Equal(overseas.uri, second.Url));
         Assert.Empty(diagnostics.Snapshot());
         Assert.Equal(1, diagnostics.ShortlistSkips["calling-all-papers"]);
+    }
+
+    [Fact]
+    public async Task Distinct_whole_topics_precede_earlier_weaker_matches_and_ignore_substrings()
+    {
+        var strong = Edition("strong", "AI Engineering") with { tags = ["Azure", "Copilot"] };
+        var repeated = Edition("repeated", "Azure Azure") with { tags = ["Azure", "AZURE"], dateCfpEnd = "2026-12-05T21:00:00Z" };
+        var single = Edition("single", "AI Summit");
+        var unrelated = Edition("unrelated", "Chair Maintenance") with { tags = ["agentless", "fabrics"] };
+        var server = new FeedHandler(() => Feed(single, unrelated, repeated, strong));
+        var results = await Source(server, new(), limit: 3).FetchAsync();
+        Assert.Equal([strong.uri, repeated.uri, single.uri], results.Select(c => c.Url));
     }
 
     [Fact]
