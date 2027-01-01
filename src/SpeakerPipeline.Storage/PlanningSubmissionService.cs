@@ -18,8 +18,8 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
             expectedIds.Distinct(StringComparer.Ordinal).Count() != expectedIds.Length)
             throw new ArgumentException("Supply 1 to 20 distinct confirmed submission IDs for one edition.");
         _ = await board.GetAsync(eventSlug, ct) ?? throw new KeyNotFoundException();
-        var submitted = await records.GetForEventAsync(eventSlug, ct);
         var row = (await opportunities.GetEntityAsync<TableEntity>(eventSlug, OpportunityRepository.CurrentRow, cancellationToken: ct)).Value;
+        var submitted = await records.GetForEventAsync(eventSlug, ct);
         string? pending = null;
         if (row.GetString(Pending) is { } key)
         {
@@ -28,6 +28,9 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
                 throw new OpportunityConflictException("The submission records changed. Reconcile again.");
             pending = Read<SubmissionRecord>(operation, "Submission").SubmissionId;
         }
+        var latest = (await opportunities.GetEntityAsync<TableEntity>(eventSlug, OpportunityRepository.CurrentRow, cancellationToken: ct)).Value;
+        if (!latest.ETag.Equals(row.ETag))
+            throw new OpportunityConflictException("The submission records changed. Reconcile again.");
         var found = submitted.Select(s => s.SubmissionId).ToHashSet(StringComparer.Ordinal);
         return new(expectedIds.Where(id => id != pending && found.Contains(id)).ToArray(),
             expectedIds.Where(id => id != pending && !found.Contains(id)).ToArray(), pending, OpportunityRepository.Read(row).ETag);
