@@ -10,6 +10,10 @@
         {
             <p class="card-dates"><strong>Event</strong> · @EventDate</p>
         }
+        else if (Item.Event.IsStanding)
+        {
+            <p class="card-dates"><strong>@Item.Event.Route</strong> · Review @Item.Event.ReviewBy?.ToString("MMM d, yyyy")</p>
+        }
         else
         {
             <p class="card-dates"><strong>CFP</strong> · @CfpDate

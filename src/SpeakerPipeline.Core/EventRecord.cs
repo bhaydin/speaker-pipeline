@@ -2,6 +2,9 @@ using System.Text.Json.Serialization;
 
 namespace SpeakerPipeline.Core;
 
+public enum OpportunityKind { Conference, IndustryConference, ExecutiveStage, PodcastOrShow, CommunityCall, Workshop }
+public enum EngagementRoute { OpenCall, StandingApplication, OrganizerInquiry, Invitation, SponsorOnly }
+
 /// <summary>
 /// A speaking opportunity tracked by the pipeline. Mirrors the Events table
 /// defined in docs/architecture-table-storage.md.
@@ -11,6 +14,15 @@ public sealed record EventRecord
     public required string Slug { get; init; }
     public required string Name { get; init; }
     public required EventType EventType { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public OpportunityKind? Kind { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EngagementRoute? Route { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateOnly? ReviewBy { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ReviewCadenceDays { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Audience { get; init; }
+    [JsonIgnore] public bool IsStanding => Route is not (null or EngagementRoute.OpenCall);
+    public bool HasValidRoute() => (Kind is null || Enum.IsDefined(Kind.Value)) && (Route is null || Enum.IsDefined(Route.Value))
+        && (IsStanding ? ReviewBy is not null && ReviewCadenceDays is >= 1 and <= 730 && CfpDeadline is null
+                       : ReviewBy is null && ReviewCadenceDays is null);
     public required EventCategory Category { get; init; }
     public required Priority Priority { get; init; }
 

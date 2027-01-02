@@ -1,0 +1,22 @@
+{
+  "Discovery": {
+    "MaxStandingChecksPerRun": 3,
+    "StandingOpportunities": [
+      {
+        "Name": "Alder Manufacturing Forum",
+        "OrganizerUrl": "https://alder.example.test/speakers",
+        "Kind": "IndustryConference",
+        "Route": "StandingApplication",
+        "ReviewCadenceDays": 90,
+        "EvidenceText": "Apply to speak at a future meeting"
+      },
+      {
+        "Name": "Pine Operations Podcast",
+        "OrganizerUrl": "https://pine.example.test/guest",
+        "Kind": "PodcastOrShow",
+        "Route": "OrganizerInquiry",
+        "ReviewCadenceDays": 60
+      }
+    ]
+  }
+}

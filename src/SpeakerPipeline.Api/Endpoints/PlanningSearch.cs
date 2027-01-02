@@ -53,6 +53,7 @@ internal sealed record PlanningSearch(string? View, string? Text, OpportunitySta
 
     private static bool InCfpWindow(EventRecord ev, DateTimeOffset now, DateTimeOffset horizon)
     {
+        if (ev.IsStanding) return false;
         if (ev.CfpStatus is CfpStatus.Closed or CfpStatus.NotYetOpen) return false;
         if ((ev.EventDateEnd ?? ev.EventDateStart) is { } end && end.Date < now.UtcDateTime.Date) return false;
         if (ev.CfpStatus == CfpStatus.RevalidateLive) return true;
@@ -76,6 +77,7 @@ internal sealed record PlanningSearch(string? View, string? Text, OpportunitySta
             localDeadline = evidence is { DeadlinePrecision: CfpDeadlinePrecision.ZonedTime, Deadline: { } d } ? TimeZoneInfo.ConvertTime(d, zone).ToString("yyyy-MM-dd HH:mm zzz") : null,
             evidenceSource = evidence?.SourceUrl, lastChecked = evidence?.CheckedAtUtc, conflictingSource = evidence?.Conflict,
             seriesSchedule = evidence?.SeriesSchedule,
-            o.Event.CfpUrl, o.Event.EventUrl };
+            o.Event.CfpUrl, o.Event.EventUrl, o.Event.Kind, o.Event.Route, o.Event.ReviewBy, o.Event.ReviewCadenceDays,
+            o.Event.Audience, o.Event.DiscoverySource };
     }
 }

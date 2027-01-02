@@ -11,7 +11,7 @@ namespace SpeakerPipeline.Hosting.Functions.Functions;
 public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAgent tracker, ScoringAgent scoring,
     INotifier notifier, RunReporter reporter, IOpportunityApiClient opportunities, ISpeakerPipelineApiClient api, TimeProvider time,
     IOptions<PipelineNotificationOptions> pipeline, IOptions<DiscoveryOptions> discoveryOptions,
-    IOptions<ScoringAgentOptions> scoringOptions)
+    IOptions<ScoringAgentOptions> scoringOptions, ICatalogApiClient? catalog = null)
 {
     public async Task<DiscoveryRunReport> DiscoveryAsync(bool scheduled, CancellationToken ct)
     {
@@ -78,6 +78,19 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
         }
     }
 
+    internal static bool NeedsOutcome(OpportunityRecord item, DateOnly today) =>
+        (item.Event.EventDateEnd ?? item.Event.EventDateStart) is { } end && DateOnly.FromDateTime(end.Date) < today
+        && item.UserStatus is not (OpportunityStatus.Delivered or OpportunityStatus.Rejected or
+            OpportunityStatus.NotPursuing or OpportunityStatus.Dropped)
+        && (item.UserStatus is OpportunityStatus.Accepted or OpportunityStatus.Submitted or
+                OpportunityStatus.Outreach or OpportunityStatus.Drafting ||
+            item.RecordedSubmissionStatus is SubmissionStatus.Accepted or SubmissionStatus.Submitted or SubmissionStatus.InReview);
+
+    internal static IReadOnlySet<string> ConfirmedDeliveries(IReadOnlyList<OpportunityRecord> board,
+        CatalogSnapshot snapshot, DateTimeOffset now) =>
+        SpeakingCadence.Build(board, snapshot, now).Links.Select(link => link.EditionSlug).OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
     public async Task<TrackerMaintenanceResult> TrackerAsync(CancellationToken ct)
     {
         var run = await reporter.StartAsync("tracker", ct);
@@ -88,6 +101,35 @@ public sealed class PipelineRuns(DiscoveryAgent discovery, TrackerMaintenanceAge
                 ? (await opportunities.GetOpportunitiesAsync(ct)).ToDictionary(o => o.Slug)
                 : new Dictionary<string, OpportunityRecord>();
             var now = time.GetUtcNow();
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, PipelineHealth.Zone).Date);
+            var visible = current.Values.Where(o => !o.DoNotResurface && !o.IsSnoozed(now)).ToArray();
+            var pending = visible.Where(o => NeedsOutcome(o, today)).Select(o => o.Slug).ToHashSet(StringComparer.Ordinal);
+            if (pending.Count > 0 && catalog is not null)
+            {
+                // Match against the full board so a snoozed second match cannot turn ambiguity into confirmation.
+                try { pending.ExceptWith(ConfirmedDeliveries(current.Values.ToArray(), await catalog.GetCatalogAsync(ct), now)); }
+                catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException ||
+                    ex is OperationCanceledException && !ct.IsCancellationRequested)
+                {
+                    result = result with { Issues = [.. result.Issues ?? [], new("catalog_unavailable", "tracker")] };
+                }
+            }
+            foreach (var item in visible)
+            {
+                var ev = item.Event;
+                var review = ev.IsStanding && ev.ReviewBy <= today && DeadlineCoverage.IsEligible(item);
+                var past = pending.Contains(item.Slug);
+                if (!review && !past) continue;
+                var due = past ? (ev.EventDateEnd ?? ev.EventDateStart)!.Value.ToString("yyyy-MM-dd") : ev.ReviewBy!.Value.ToString("O");
+                var key = (past ? "outcome-" : "review-") + OperationState.Key(item.Slug + "/" + due);
+                await notifier.NotifyAsync(new Notification
+                {
+                    Subject = past ? "Confirm the speaking outcome" : "Review a standing opportunity",
+                    HtmlBody = System.Net.WebUtility.HtmlEncode(ev.Name) + (past
+                        ? " has passed. Confirm the actual outcome in planning." : $" is ready for review ({ev.Route})."),
+                    DeliveryKey = key,
+                }, ct);
+            }
             var urgentItems = result.UrgentDeadlines.Concat(current.Values
                 .Where(o => OpportunityNotificationPolicy.NeedsSnoozeRescue(o, now))
                 .Select(o => new UrgentDeadline(o.Slug, o.Event.Name, o.Event.CfpDeadline!.Value,

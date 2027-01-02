@@ -37,7 +37,7 @@ public static class OperationsEndpoints
                 if (await store.GetAsync(kind, id, ct) is { } prior)
                 {
                     var old = EditionReview.Read(prior);
-                    if (old.Command is not null && (old.Resolution is null || !next.DifferentEdition(old))) return Results.Conflict();
+                    if (!next.CanReplace(old)) return Results.Conflict();
                 }
             }
             var saved = await store.SaveAsync(document with { UpdatedUtc = DateTimeOffset.UtcNow }, version, ct);

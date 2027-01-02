@@ -5,6 +5,51 @@ with `SpeakerPipeline.Core` records and `SpeakerPipeline.Storage/Mapping.cs`.
 The existing estate is the only production environment; historical `dev`
 resource names remain in place.
 
+## Discovery, classification and planning extensions
+
+Opportunity JSON is authoritative when opportunity storage is enabled.
+Legacy Events projects the same optional facts. Older rows omit these fields
+and retain their six-value `EventType` and existing CFP semantics.
+
+| Event property | Events column | Meaning |
+| --- | --- | --- |
+| `Kind` | `OpportunityKind` (string) | Conference, IndustryConference, ExecutiveStage, PodcastOrShow, CommunityCall or Workshop |
+| `Route` | `EngagementRoute` (string) | OpenCall, StandingApplication, OrganizerInquiry, Invitation or SponsorOnly |
+| `ReviewBy` | `ReviewBy` (ISO local date) | Owner review date for a non-CFP route |
+| `ReviewCadenceDays` | `ReviewCadenceDays` (integer) | Review interval from 1 through 730 days |
+| `Audience` | `Audience` (string) | Recorded audience or rubric inference, absent when unknown |
+| `DiscoverySource` | `DiscoverySource` (string) | First discovery channel, independent of the enrollment platform |
+| `DiscoveryListingUrl` | `DiscoveryListingUrl` (string) | Originating listing when known |
+| `DiscoveryFirstSeenUtc` | `DiscoveryFirstSeenUtc` (timestamp) | First observation, preserved on later refreshes |
+
+Non-CFP routes require both review fields and no CFP deadline. An open call
+uses neither review field. See [ADR 0003](adr/0003-separate-kind-and-engagement-route.md).
+Reviewed inventory facts may supply a classification and missing provenance.
+The organizer facts fingerprint covers the classification when present.
+The owner status, notes, placement and existing source remain intact.
+
+The Operations kind `editionreviews` uses the canonical URL hash as its ID.
+Its payload contains the page hash, name, dates, matched slugs, proposed facts,
+source, first and last sighting, count and any owner resolution. Discovery can
+record observations. The owner endpoint conditionally claims the review with
+the actor and command hash, records an edition via the existing planning lead
+receipt where applicable, and stores the resolution and time. A reviewed
+creation cannot silently bind to a competing reservation. A dismissal applies
+to that edition. A verified later edition may enter review at the same URL.
+
+The Talks partition includes private mapping claims and command receipts.
+The optional Submissions lineage column and talk mapping keys are specified in
+[planning identity](planning-identity.md). Generic submission reads omit
+owner provenance. The private Operations kinds `planning-readiness` and
+`planning-readiness-history` store version, format and duration assessments,
+delivery references and lessons. Changed assets, unresolved source issues or
+corrected delivery facts require another review. A catalog sync cannot
+implicitly attest that a talk is ready.
+
+The [six-month view](discovery-operations.md) joins completed catalog delivery
+IDs to editions in the current generation at read time. It does not rewrite
+catalog history, submissions or owner placement.
+
 ## Ownership and provisioning
 
 Only `SpeakerPipeline.Api` accesses pipeline tables. Agents, Telegram, MCP, and

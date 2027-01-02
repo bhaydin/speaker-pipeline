@@ -22,6 +22,78 @@ public sealed class ScoringCacheTests
         IReadOnlyList<OpportunityHistoryEntry>? feedback = null, ScoringAgentOptions? options = null)
         => ScoringInput.Prepare(ev ?? Event, [], context ?? new() { AsOfUtc = Now }, catalog ?? Catalog, feedback ?? [], options ?? new());
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Persisted_inferences_do_not_invalidate_the_cache_or_overwrite_existing_classification(bool supplied)
+    {
+        var original = Event with
+        {
+            FocusFit = supplied ? [Lane.HybridAgents, Lane.M365Governance] : [],
+            Audience = supplied ? "Business leaders" : null,
+        };
+        var chat = new FakeChatClient();
+        chat.Enqueue("""
+            {"recommendation":"Monitor","rationale":"Check details","fitScore":7,"effortScore":3,
+             "confidenceScore":7,"suggestedLane":"AgentOps","audience":"Platform engineers"}
+            """);
+        var agent = new ScoringAgent(chat, new FakeApiClient(), Options.Create(new ScoringAgentOptions()), NullLogger<ScoringAgent>.Instance);
+        var decision = await agent.ScoreAsync(original, [], new PipelineContext { AsOfUtc = Now }, catalog: Catalog);
+        var persisted = decision.ApplyClassification(original, null);
+        Assert.Equal(supplied ? original.FocusFit : [Lane.AgentOps], persisted.FocusFit);
+        Assert.Equal(supplied ? original.Audience : "Platform engineers", persisted.Audience);
+        Assert.Equal(!supplied, decision.InferredLane);
+        Assert.Equal(!supplied, decision.InferredAudience);
+        ScoringInput Next(EventRecord record) =>
+            ScoringInput.Prepare(record, [], new() { AsOfUtc = Now }, Catalog, [], new(), decision);
+        Assert.Equal(decision.InputFingerprint, Next(persisted).Fingerprint);
+        Assert.NotEqual(decision.InputFingerprint, Next(persisted with { Audience = "Hospital administrators" }).Fingerprint);
+        Assert.NotEqual(decision.InputFingerprint, Next(persisted with { FocusFit = [Lane.PracticalEnterpriseAI] }).Fingerprint);
+        Assert.NotEqual(decision.InputFingerprint, Next(persisted with { Route = EngagementRoute.OrganizerInquiry }).Fingerprint);
+    }
+
+    [Theory]
+    [InlineData(EngagementRoute.StandingApplication, null, Recommendation.Outreach, "standing application")]
+    [InlineData(EngagementRoute.OrganizerInquiry, null, Recommendation.Outreach, "organizer inquiry")]
+    [InlineData(EngagementRoute.SponsorOnly, "Do not approve sponsorship", Recommendation.Pass, "sponsor-only")]
+    [InlineData(EngagementRoute.SponsorOnly, "Sponsorship approved.", Recommendation.Outreach, "approved sponsorship")]
+    [InlineData(EngagementRoute.SponsorOnly, "Sponsorship approved.\nDo not approve sponsorship.", Recommendation.Pass, "sponsor-only")]
+    [InlineData(EngagementRoute.SponsorOnly, "Sponsorship approved.\nHold off for now.", Recommendation.Pass, "sponsor-only")]
+    [InlineData(EngagementRoute.SponsorOnly, "Do not approve sponsorship.\r\nApprove sponsorship.\n", Recommendation.Outreach, "approved sponsorship")]
+    [InlineData(EngagementRoute.Invitation, null, Recommendation.Monitor, "invitation")]
+    public async Task Standing_routes_cannot_become_submit_now_even_if_the_model_returns_it(
+        EngagementRoute route, string? ownerNote, Recommendation expected, string keyword)
+    {
+        var api = new FakeApiClient { Context = new() { AsOfUtc = Now } };
+        api.Candidates.Add(Event with { Route = route, Kind = OpportunityKind.IndustryConference,
+            CfpDeadline = Now.AddDays(1), Notes = "Sponsorship approved." });
+        var opportunities = new MemoryOpportunities(api);
+        opportunities.Records[Event.Slug] = opportunities.Records[Event.Slug] with { UserNotes = ownerNote };
+        var chat = new FakeChatClient();
+        chat.Enqueue("""
+            {"recommendation":"SubmitNow","rationale":"Topic fit","fitScore":8,"effortScore":3,"confidenceScore":7}
+            """);
+        var agent = new ScoringAgent(chat, api, Options.Create(new ScoringAgentOptions { UseOpportunityState = true }),
+            NullLogger<ScoringAgent>.Instance, opportunities: opportunities);
+        var decision = Assert.Single((await agent.RunWithReportAsync()).Decisions).Decision;
+        Assert.Equal(expected, decision.Recommendation);
+        Assert.Contains(keyword, decision.Rationale, StringComparison.OrdinalIgnoreCase);
+        var prompt = Assert.Single(chat.CapturedMessages).Last().Text!;
+        Assert.Contains("IndustryConference", prompt);
+        Assert.Contains("CfpUrgency:      not applicable", prompt);
+        Assert.Contains("CfpDeadline:     none", prompt);
+    }
+
+    [Fact]
+    public void Audience_changes_which_catalog_talk_is_selected()
+    {
+        var other = Catalog.Talks[0] with { TalkId = "second", Audiences = ["Manufacturing leaders"] };
+        var catalog = Catalog with { Talks = [Catalog.Talks[0], other] };
+        Assert.Equal("second", Assert.Single(CatalogScoringContext.SelectTalks(
+            Event with { Audience = "Manufacturing leaders" }, catalog, 1)).TalkId);
+        Assert.Equal("agentops", Assert.Single(CatalogScoringContext.SelectTalks(Event, catalog, 1)).TalkId);
+    }
+
     [Fact]
     public void Cache_ignores_run_time_source_commit_generation_and_our_previous_verdict()
     {

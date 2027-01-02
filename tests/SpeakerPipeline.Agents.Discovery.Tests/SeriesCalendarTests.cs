@@ -26,6 +26,48 @@ public partial class DiscoveryAgentTests
     };
 
     [Fact]
+    public void Annual_seeds_catch_up_after_a_missing_year_without_advancing_explicit_revisits()
+    {
+        var now = SeriesNow.AddYears(1);
+        var forecast = Assert.Single(SeriesCalendar.Build([Pine], [], [PineCalendar], now));
+        Assert.Equal(2034, forecast.Year);
+        Assert.Equal("https://sessionize.com/pine-2034", forecast.PlatformUrl);
+        Assert.True(forecast.InWindow(now));
+        Assert.Empty(SeriesCalendar.Build([Pine with { RevisitYear = 2033 }], [], [PineCalendar], now));
+        Assert.Equal(2035, Assert.Single(SeriesCalendar.Build([Pine with { RevisitYear = 2035 }], [], [PineCalendar], now)).Year);
+    }
+
+    [Theory]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC.", true)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8, 2033 at 17:00 UTC. Copyright 2032", true)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. Community founded in 2008. Sponsors since 2015.", true)]
+    [InlineData("Pine Forum 2033 soon. 2032 CFP: Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033 soon. Archived 2032. Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033 soon. Applications for 2032. Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033 soon. Archive | 2032 Program | Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. Conference founded in 2008.", true)]
+    [InlineData("Pine Forum 2033. Proposals welcome until March 8 at 17:00 UTC. © 2019–2032", true)]
+    [InlineData("Pine Forum 2033 soon. Archive: Pine Forum 2032. Proposals welcome until March 8 at 17:00 UTC. Copyright 2032", false)]
+    [InlineData("Pine Forum 2033 – dates coming soon. Archive: Pine Forum 2032 – Proposals welcome until March 8 at 17:00 UTC.", false)]
+    [InlineData("Pine Forum 2032 – Proposals welcome until March 8 at 17:00 UTC. Pine Forum 2033 soon.", false)]
+    public void A_current_title_cannot_reuse_archived_call_evidence(string text, bool expected)
+    {
+        var forecast = Assert.Single(SeriesCalendar.Build([Pine], [], [PineCalendar], SeriesNow));
+        var call = new ExtractedEvent
+        {
+            IsEvent = true, EventName = "Pine Forum 2033", Confidence = 9, IsOrganizerPage = true,
+            CfpUrl = forecast.OrganizerUrl, CfpStatus = CfpStatus.Open, CfpEvidenceText = "Proposals welcome",
+            DeadlineText = text.Contains("March 8, 2033") ? "March 8, 2033 at 17:00 UTC" : "March 8 at 17:00 UTC",
+            CfpDeadline = DateTimeOffset.Parse("2033-03-08T17:00:00Z"),
+            DeadlinePrecision = CfpDeadlinePrecision.ZonedTime,
+        };
+        var page = new SourcePage(forecast.OrganizerUrl!, SourceSeenOn.Direct, text);
+        var verified = DiscoveryAgent.VerifySeriesPage(forecast, call, page, SeriesNow);
+        if (expected) Assert.Equal(call.CfpDeadline, verified?.CfpDeadline);
+        else Assert.Null(verified);
+    }
+
+    [Fact]
     public void Series_checks_start_thirty_days_before_opening_and_stop_when_the_edition_is_saved()
     {
         var forecasts = SeriesCalendar.Build([Pine], [], [PineCalendar], SeriesNow);

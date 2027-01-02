@@ -102,6 +102,10 @@ public class ScoringAgentEvalRunner
             }
             else if (!golden.ExpectedFeedbackIds.Order().SequenceEqual(decision.FeedbackIds.Order()))
                 failureReason = "explicit feedback attribution drift";
+            else if (golden.ExpectedLane is { } lane && lane != decision.SuggestedLane)
+                failureReason = $"Expected lane {lane}, got {decision.SuggestedLane}";
+            else if (golden.ExpectedAudience is { } audience && audience != decision.Audience)
+                failureReason = $"Expected audience {audience}, got {decision.Audience}";
 
             return new EvalCaseReport
             {

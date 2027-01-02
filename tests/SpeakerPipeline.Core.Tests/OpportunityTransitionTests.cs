@@ -6,6 +6,25 @@ public sealed class OpportunityTransitionTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-10-16T15:00:00Z");
     [Theory]
+    [InlineData(OpportunityAction.AppendNote, null, "Sponsorship approved.", true)]
+    [InlineData(OpportunityAction.AppendNote, "Sponsorship approved.", "Do not approve sponsorship.", true)]
+    [InlineData(OpportunityAction.RecordLead, "Sponsorship approved.", "Approval withdrawn.", true)]
+    [InlineData(OpportunityAction.SaveNotes, "Sponsorship approved.", null, true)]
+    [InlineData(OpportunityAction.SaveNotes, "Sponsorship approved.", "Pursue sponsorship", false)]
+    [InlineData(OpportunityAction.AppendNote, "Waiting.", "Still waiting.", false)]
+    public void A_change_of_sponsorship_authority_invalidates_an_in_flight_decision(
+        OpportunityAction action, string? before, string? note, bool invalidate)
+    {
+        var original = new OpportunityRecord { Event = Event() with { Route = EngagementRoute.SponsorOnly },
+            UserNotes = before, ScoringInputRevision = 12 };
+        var command = Request(action) with { Note = note };
+        var updated = OpportunityTransitions.Apply(original, command, Now);
+        Assert.Equal(original.ScoringInputRevision + (invalidate ? 1 : 0), updated.ScoringInputRevision);
+        var ordinary = original with { Event = Event() };
+        Assert.Equal(ordinary.ScoringInputRevision, OpportunityTransitions.Apply(ordinary, command, Now).ScoringInputRevision);
+    }
+
+    [Theory]
     [InlineData(EventCategory.Pass, OpportunityStatus.NotPursuing, false)]
     [InlineData(EventCategory.Skip, OpportunityStatus.Dropped, false)]
     [InlineData(EventCategory.Accepted, OpportunityStatus.Accepted, true)]

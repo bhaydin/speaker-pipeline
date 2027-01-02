@@ -1,7 +1,62 @@
 {
   "schemaVersion": 1,
-  "rubricVersion": "v6",
+  "rubricVersion": "v7",
   "cases": [
+    {
+      "id": "manufacturing-standing-application",
+      "event": {
+        "Slug": "alder-manufacturing", "Name": "Alder Manufacturing Leadership Forum",
+        "EventType": "Conference", "Category": "Monitor", "Priority": "Medium",
+        "Kind": "IndustryConference", "Route": "StandingApplication",
+        "Audience": "Manufacturing leaders", "Notes": "Enterprise AI in factory operations and quality assurance."
+      },
+      "expectedRecommendation": "Outreach", "expectedLane": "PracticalEnterpriseAI",
+      "expectedAudience": "Manufacturing leaders", "rationaleKeywords": ["standing application", "audience"]
+    },
+    {
+      "id": "sponsor-only-summit",
+      "event": {
+        "Slug": "elm-boardroom", "Name": "Elm Enterprise AI Executive Summit",
+        "EventType": "Conference", "Category": "Monitor", "Priority": "Medium",
+        "Kind": "ExecutiveStage", "Route": "SponsorOnly",
+        "Audience": "Executive sponsors", "Notes": "All speaking slots require purchasing a package."
+      },
+      "expectedRecommendation": "Pass", "expectedLane": "PracticalEnterpriseAI",
+      "expectedAudience": "Executive sponsors", "rationaleKeywords": ["sponsor-only"]
+    },
+    {
+      "id": "rolling-community-call-demo",
+      "event": {
+        "Slug": "elm-community", "Name": "Elm Community Demos",
+        "EventType": "UserGroup", "Category": "Monitor", "Priority": "Medium",
+        "Kind": "CommunityCall", "Route": "StandingApplication", "Format": "Virtual",
+        "Audience": "Low-code makers", "Notes": "Rolling short demos of Copilot Studio extensions."
+      },
+      "expectedRecommendation": "Outreach", "expectedLane": "HybridAgents",
+      "expectedAudience": "Low-code makers", "rationaleKeywords": ["standing application", "audience"]
+    },
+    {
+      "id": "podcast-organizer-inquiry",
+      "event": {
+        "Slug": "pine-show", "Name": "Pine AgentOps Podcast",
+        "EventType": "Conference", "Category": "Monitor", "Priority": "Medium",
+        "Kind": "PodcastOrShow", "Route": "OrganizerInquiry", "Format": "Virtual",
+        "Audience": "Platform engineers", "Notes": "The producer welcomes pitches for operations interviews."
+      },
+      "expectedRecommendation": "Outreach", "expectedLane": "AgentOps",
+      "expectedAudience": "Platform engineers", "rationaleKeywords": ["organizer inquiry", "audience"]
+    },
+    {
+      "id": "independent-practitioner-ai",
+      "event": {
+        "Slug": "oak-practitioner", "Name": "Oak Open Source AI Conference",
+        "EventType": "Conference", "Category": "Monitor", "Priority": "Medium",
+        "Kind": "Conference", "Route": "OpenCall",
+        "Audience": "AI practitioners", "Notes": "Seeking open-source AgentOps demos with traces and evaluation datasets."
+      },
+      "expectedRecommendation": "SubmitNow", "expectedLane": "AgentOps",
+      "expectedAudience": "AI practitioners", "rationaleKeywords": ["topic fit"]
+    },
     {
       "id": "clear-submit-now-hometown-agentops",
       "description": "Hometown event, AgentOps lane, no travel, CFP open. Clear SubmitNow.",

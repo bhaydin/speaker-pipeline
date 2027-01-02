@@ -77,6 +77,9 @@ public static class OpportunityTransitions
             updated = updated with { RepeatTalkOverride = repeat, ScoringInputRevision = updated.ScoringInputRevision + 1 };
         if (request.Action is OpportunityAction.Feedback or OpportunityAction.RetireFeedback || request.ReasonCode is not null)
             updated = updated with { ScoringInputRevision = updated.ScoringInputRevision + 1 };
+        if (current.Event.Route == EngagementRoute.SponsorOnly && current.UserNotes != updated.UserNotes &&
+            SponsorshipApproval.IsApproved(current.UserNotes) != SponsorshipApproval.IsApproved(updated.UserNotes))
+            updated = updated with { ScoringInputRevision = updated.ScoringInputRevision + 1 };
         return updated with { LastSeenDecisionId = current.LatestDecisionId };
     }
 

@@ -25,10 +25,59 @@ public sealed class EditionReviewQueueTests
         Assert.Equal(Now, entry.FirstSeenUtc);
         await store.SaveAsync((entry with { Resolution = "Dismiss" }).Document(Now), store.Row!.Version);
         await next.LoadAsync(default);
+        var changed = candidate with { Page = new(Url, default, "revised footer") };
+        Assert.False(await next.AlreadyReviewedAsync(changed, default));
+        Assert.True(next.IsSuppressed(changed, fact));
+        Assert.False(next.IsSuppressed(changed, fact with { EventStartDate = Now.AddYears(1) }));
         await next.ObserveAsync(candidate, fact, [], null, default);
         Assert.Equal(0, next.Pending);
         await next.ObserveAsync(candidate, fact with { EventStartDate = Now.AddYears(1) }, [], null, default);
         Assert.Equal(1, next.Pending);
+    }
+
+    [Theory]
+    [InlineData("Attach", true)]
+    [InlineData("Create", true)]
+    [InlineData("Dismiss", false)]
+    [InlineData(null, false)]
+    public async Task Changed_standing_route_is_reconsidered_after_review(string? resolution, bool reopen)
+    {
+        var store = new Store();
+        var queue = new EditionReviewQueue(store, Now);
+        var fact = new ExtractedEvent { EventName = "Alder", EventUrl = Url };
+        var application = DiscoveryCandidate.ForExtracted(Url, SourceSeenOn.Direct, fact) with
+        {
+            Standing = new(OpportunityKind.IndustryConference, EngagementRoute.StandingApplication, 30)
+        };
+        var proposal = application.Standing.Reconcile(null, fact, "review", Now, "discovery").Upsert!;
+        EventRecord[] matches = [proposal with { Slug = "alder" }, proposal with { Slug = "alder-other" }];
+        await queue.ObserveAsync(application, fact, matches, proposal, default);
+        var changed = application with { Standing = new(OpportunityKind.IndustryConference, EngagementRoute.SponsorOnly, 30) };
+        Assert.False(await queue.AlreadyReviewedAsync(changed, default));
+        var review = EditionReview.Read(store.Row!);
+        await store.SaveAsync((review with { Resolution = resolution, Command = "owner-choice",
+            Target = reopen ? "alder" : null }).Document(Now), store.Row!.Version);
+        var resolved = store.Row;
+        await queue.LoadAsync(default);
+        Assert.True(await queue.AlreadyReviewedAsync(application, default));
+        await queue.ObserveAsync(application, fact, matches, proposal, default);
+        Assert.Equal(resolved, store.Row);
+        Assert.False(await queue.AlreadyReviewedAsync(changed, default));
+        Assert.Equal(!reopen, queue.IsSuppressed(changed, fact));
+        var updated = changed.Standing.Reconcile(null, fact, "review", Now.AddDays(30), "discovery").Upsert;
+        await queue.ObserveAsync(changed, fact, matches, updated, default);
+        if (!reopen)
+        {
+            Assert.Equal(resolved, store.Row);
+            return;
+        }
+        Assert.Equal(1, queue.Pending);
+        var pending = EditionReview.Read(store.Row!);
+        Assert.Equal(EngagementRoute.SponsorOnly, pending.Proposed!.Route);
+        Assert.Equal(["alder", "alder-other"], pending.Matches);
+        Assert.Null(pending.Command);
+        Assert.Null(pending.Target);
+        Assert.True(await queue.AlreadyReviewedAsync(changed, default));
     }
 
     [Fact]
@@ -41,7 +90,7 @@ public sealed class EditionReviewQueueTests
         Assert.Empty(EditionReviewQueue.Overlaps(candidate, [first with { EventDateStart = Now.AddMonths(1) }]));
     }
 
-    private sealed class Store : IOperationsApiClient
+    internal sealed class Store : IOperationsApiClient
     {
         public VersionedOperation? Row;
         public Task<VersionedOperation?> GetAsync(string kind, string id, CancellationToken ct = default) => Task.FromResult(Row);

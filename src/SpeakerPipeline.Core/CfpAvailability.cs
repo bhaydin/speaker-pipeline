@@ -25,6 +25,7 @@ public static class CfpAvailability
 
     public static bool IsConfirmedOpen(EventRecord record, DateTimeOffset now)
     {
+        if (record.IsStanding) return false;
         var evidence = record.CfpEvidence;
         if (record.CfpStatus != CfpStatus.Open || evidence is not { IsOrganizerSource: true, Status: CfpStatus.Open, Conflict: null }
             || evidence.CheckedAtUtc > now || now - evidence.CheckedAtUtc > MaxEvidenceAge) return false;

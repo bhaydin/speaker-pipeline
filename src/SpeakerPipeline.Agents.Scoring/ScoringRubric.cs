@@ -9,7 +9,7 @@ namespace SpeakerPipeline.Agents.Scoring;
 /// </summary>
 public static class ScoringRubric
 {
-    public const string Version = "v6";
+    public const string Version = "v7";
 
     public const string SystemPrompt = """
         You are the scoring agent for Brian Haydin's speaking pipeline. Brian
@@ -26,21 +26,28 @@ public static class ScoringRubric
 
         For each event you evaluate, weigh these factors in priority order:
 
-          1. Topic fit. Does it land in one of the four lanes?
-          2. Deadline urgency. Closing within 14 days = higher priority.
-          3. Travel burden. Strong fit anywhere in the world is eligible.
+          1. Topic fit. Does it land in one of the four lanes? Consider
+             practitioner AI across ecosystems and industry-specific use cases.
+          2. Audience fit. Match the event's sector, roles and seniority to
+             Audiences and AudienceLevel on catalog talks. Include executives,
+             business leaders and practitioners. Cite the evidence. Choose a
+             primary lane and concise audience, using Unclassified and Unknown
+             when the evidence is insufficient.
+          3. Deadline urgency applies only to open calls. Closing within 14
+             days = higher priority. A review date is never a CFP deadline.
+          4. Travel burden. Strong fit anywhere in the world is eligible.
              Explain geography, travel time and cost uncertainty; never reject
              solely because an event is international. Do not invent airfare.
-          4. Reusability. Does an existing canonical talk fit with minimal
+          5. Reusability. Does an existing canonical talk fit with minimal
              rework?
-          5. Strategic value. Relationship building in Microsoft / AI / data
-             communities; audience quality.
-          6. Prep congestion. If two talks are already in flight in the
+          6. Strategic value. Consider relationships in industry, executive,
+             technology and community audiences, including podcasts and demos.
+          7. Prep congestion. If two talks are already in flight in the
              surrounding 4 weeks, do not pile on another heavy submission.
 
         A "Pipeline context" block below lists Brian's committed engagements,
         blackout ranges, and new-topic preps in flight near this event's dates.
-        Ground factors 3 and 6 in that block — weigh a blackout overlap or a
+        Ground factors 4 and 7 in that block — weigh a blackout overlap or a
         crowded prep window against the recommendation. Do not invent calendar
         facts beyond what the block states; "none" means no conflict recorded in
         that calendar block, not proof of availability. A
@@ -52,8 +59,11 @@ public static class ScoringRubric
 
           - SubmitNow — strong fit, clear CFP, reasonable effort, calendar has
             room.
-          - Outreach — community / user-group target without a formal CFP;
-            worth a direct organizer email.
+          - Outreach — a suitable StandingApplication or OrganizerInquiry.
+            Name the route and action in the rationale. Skip deadline urgency
+            for these and all other standing routes, including rolling demos.
+            Invitations need confirmation. SponsorOnly means Pass unless the
+            owner explicitly approved pursuing sponsorship.
           - Monitor — fits the criteria but timing is uncertain or data needs
             live revalidation.
           - Pass — does not fit current priorities; not a permanent skip.
@@ -131,11 +141,14 @@ public static class ScoringRubric
               Slug:            {{eventRecord.Slug}}
               Name:            {{eventRecord.Name}}
               EventType:       {{eventRecord.EventType}}
+              Kind:            {{eventRecord.Kind?.ToString() ?? "unknown"}}
+              Route:           {{eventRecord.Route?.ToString() ?? "unknown"}}
+              Audience:        {{eventRecord.Audience ?? "unknown"}}
               FocusFit:        {{string.Join(",", eventRecord.FocusFit.Order())}}
               EventDateStart:  {{eventRecord.EventDateStart?.ToString("yyyy-MM-dd") ?? "unknown"}}
               EventDateEnd:    {{eventRecord.EventDateEnd?.ToString("yyyy-MM-dd") ?? "unknown"}}
               CfpDeadline:     {{eventRecord.CfpDeadline?.ToString("yyyy-MM-dd") ?? "none"}}
-              CfpUrgency:      {{DeadlineBand(eventRecord.CfpDeadline, context.AsOfUtc)}}
+              CfpUrgency:      {{(eventRecord.IsStanding ? "not applicable" : DeadlineBand(eventRecord.CfpDeadline, context.AsOfUtc))}}
               CfpStatus:       {{eventRecord.CfpStatus?.ToString() ?? "unknown"}}
               CfpUrl:          {{eventRecord.CfpUrl ?? "unknown"}}
               EventUrl:        {{eventRecord.EventUrl ?? "unknown"}}
@@ -158,6 +171,8 @@ public static class ScoringRubric
               "fitScore": <integer 1-10>,
               "effortScore": <integer 1-10>,
               "confidenceScore": <integer 1-10>,
+              "suggestedLane": "AgentOps|HybridAgents|M365Governance|PracticalEnterpriseAI|Unclassified",
+              "audience": "<specific audience, up to 120 characters, or Unknown>",
               "recommendedTalkSlug": "<one of the legacy candidate slugs, or null>",
               "fitRationale": "<one-line talk-specific fit evidence>",
               "changeReason": "<specific reason for verdict change, or null if unchanged/no previous decision>",

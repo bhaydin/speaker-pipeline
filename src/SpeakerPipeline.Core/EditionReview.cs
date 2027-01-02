@@ -14,6 +14,18 @@ public sealed record EditionReview(string Url, string PageHash, string Name, str
     public static EditionReview Read(VersionedOperation row) =>
         JsonSerializer.Deserialize<EditionReview>(row.Document.Payload) ?? throw new InvalidDataException("Invalid edition review.");
     public OperationDocument Document(DateTimeOffset now) => new(Kind, Key(Url), JsonSerializer.Serialize(this), now);
+
+    public bool CanReplace(EditionReview previous)
+    {
+        if (previous.Resolution is null) return previous.Command is null;
+        if (DifferentEdition(previous)) return true;
+        // Revisit a resolved standing opportunity only when its classification changes.
+        // A new verification timestamp or calculated review date alone is not a change.
+        return previous.Resolution is "Attach" or "Create" && Proposed is { IsStanding: true } next && next.HasValidRoute()
+            && (next.Kind != previous.Proposed?.Kind || next.Route != previous.Proposed?.Route ||
+                next.ReviewCadenceDays != previous.Proposed?.ReviewCadenceDays);
+    }
+
     public bool DifferentEdition(EditionReview previous) =>
         Start is { } start && previous.Start is { } prior && start.Date != prior.Date ||
         !EditionResolver.SameSeries(AsEvent(), previous.AsEvent()) ||

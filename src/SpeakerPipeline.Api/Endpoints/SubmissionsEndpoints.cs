@@ -33,7 +33,8 @@ public static class SubmissionsEndpoints
     private static async Task<IResult> GetForEvent(string eventSlug, ISubmissionRepository submissions, CancellationToken ct)
     {
         var list = await submissions.GetForEventAsync(eventSlug, ct);
-        return Results.Ok(list);
+        // Planning provenance can include private form answers and owner confirmation details.
+        return Results.Ok(list.Select(item => item with { Lineage = null }));
     }
 
     private static async Task<IResult> PostSubmission(string eventSlug, SubmissionRecord record, ISubmissionRepository submissions, CancellationToken ct)

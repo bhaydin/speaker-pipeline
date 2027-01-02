@@ -99,6 +99,8 @@ public static class ServiceCollectionExtensions
 
         services.AddHttpClient<TrackedCfpRechecks>(c => c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0"))
             .ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
+        services.AddHttpClient<StandingOpportunitySource>(c => c.DefaultRequestHeaders.UserAgent.ParseAdd("SpeakerPipeline-DiscoveryAgent/1.0"))
+            .ConfigurePrimaryHttpMessageHandler(PublicEventPage.CreateHandler).RemoveAllLoggers();
         services.AddTransient(sp => new DiscoveryAgent(
             sp.GetRequiredKeyedService<IChatClient>(DiscoveryChatClientExtensions.DiscoveryClientKey),
             sp.GetRequiredService<ISpeakerPipelineApiClient>(),
@@ -107,7 +109,8 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IOptions<SearchOptions>>(),
             sp.GetRequiredService<ILogger<DiscoveryAgent>>(), sp.GetRequiredService<DiscoveryDiagnostics>(),
             sp.GetRequiredService<TrackedCfpRechecks>(), sp.GetRequiredService<TimeProvider>(),
-            configuration.GetValue<bool>("Pipeline:OpportunitiesEnabled") ? sp.GetRequiredService<IOperationsApiClient>() : null));
+            configuration.GetValue<bool>("Pipeline:OpportunitiesEnabled") ? sp.GetRequiredService<IOperationsApiClient>() : null,
+            sp.GetRequiredService<StandingOpportunitySource>()));
 
         // Manual ingestion lane: shares the discovery extraction model + reconcile
         // primitives; fetches a single vouched-for URL at a lower floor.

@@ -1,0 +1,36 @@
+<details class="panel cadence-panel">
+    <summary>Six-month speaking plan · @View.Months.Count(m => m.Empty) months without a commitment</summary>
+    <div class="cadence-months">
+        @foreach (var month in View.Months)
+        {
+            <div class="cadence-month">
+                <strong>@month.Month</strong>
+                @if (month.Empty) { <span class="warning">No commitments</span> }
+                else { <span>@month.Committed committed</span> }
+                <span>@month.Awaiting awaiting results</span>
+                @foreach (var candidate in month.Candidates)
+                {
+                    <small>@candidate.Key · @candidate.Value in play</small>
+                }
+            </div>
+        }
+    </div>
+    <h3>Outcomes by discovery source and kind</h3>
+    @foreach (var row in View.Yield)
+    {
+        <p><strong>@row.Source · @row.Kind</strong> — @row.Discovered found, @row.Pursued pursued,
+            @row.Submitted submitted, @row.Accepted accepted, @row.Delivered delivered</p>
+    }
+    @if (View.Links.Any(link => link.NeedsReview))
+    {
+        <p class="warning">@View.Links.Count(link => link.NeedsReview) completed deliveries need an edition match.</p>
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<OpportunityRecord> Items { get; set; } = [];
+    [Parameter, EditorRequired] public CatalogSnapshot Catalog { get; set; } = new();
+    [Parameter, EditorRequired] public DateTimeOffset Now { get; set; }
+    private SpeakingCadence View = default!;
+    protected override void OnParametersSet() => View = SpeakingCadence.Build(Items, Catalog, Now);
+}

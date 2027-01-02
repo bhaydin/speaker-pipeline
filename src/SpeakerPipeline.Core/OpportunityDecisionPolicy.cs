@@ -14,10 +14,14 @@ public static class OpportunityDecisionPolicy
             throw new ArgumentException("Decision input revision must match the scoring request.");
         if (decision.Recommendation is Recommendation.SubmitNow or Recommendation.Outreach)
         {
+            if (current.Event.Route == EngagementRoute.SponsorOnly && !SponsorshipApproval.IsApproved(current.UserNotes))
+                throw new ArgumentException("Sponsor-only outreach requires current owner approval.");
             if (current.Event.FamilyConflictFlag) throw new ArgumentException("A hard calendar conflict blocks an actionable verdict.");
             if (catalog is not null && !current.RepeatTalkOverride && decision.MatchedTalks.Any(m => CatalogRepeatPolicy.IsRepeat(current.Event, m.TalkId, catalog)))
                 throw new ArgumentException("A completed talk at this event series requires an explicit repeat-talk override.");
         }
+        if (decision.Recommendation == Recommendation.SubmitNow && current.Event.IsStanding)
+            throw new ArgumentException("A standing route has no CFP to submit against.");
         if (decision.Recommendation == Recommendation.SubmitNow &&
             (!Uri.TryCreate(current.Event.CfpUrl, UriKind.Absolute, out var cfp) || cfp.Scheme is not ("http" or "https") ||
              current.Event.CfpStatus is CfpStatus.Closed or CfpStatus.NotYetOpen or CfpStatus.RevalidateLive || current.Event.CfpDeadline <= now ||

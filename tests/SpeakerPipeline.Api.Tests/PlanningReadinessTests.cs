@@ -111,6 +111,12 @@ public sealed class PlanningReadinessTests
             Assert.Equal("Unknown", changed.GetProperty("state").GetString());
             if (query.Contains("demo-b")) Assert.True(changed.GetProperty("reviewNeeded").GetBoolean());
         }
+        store.Issues = [new("InvalidTalk", "sample", "Retained prior material")];
+        Assert.Equal("Unknown", (await http.GetFromJsonAsync<JsonElement>(ScopeQuery)).GetProperty("state").GetString());
+        store.Issues = [];
+        store.City = "Corrected city";
+        Assert.True((await http.GetFromJsonAsync<JsonElement>(ScopeQuery)).GetProperty("reviewNeeded").GetBoolean());
+        store.City = null;
         store.Hash = "updated-demo";
         Assert.True((await http.GetFromJsonAsync<JsonElement>(ScopeQuery)).GetProperty("reviewNeeded").GetBoolean());
     }
@@ -292,6 +298,8 @@ public sealed class PlanningReadinessTests
         public Func<Task>? BeforeCurrentSave { get; set; }
         public string Generation { get; set; } = "original";
         public string Hash { get; set; } = "initial";
+        public CatalogIssue[] Issues { get; set; } = [];
+        public string? City { get; set; }
         private readonly Dictionary<(string, string), VersionedOperation> _rows = [];
         public Task<VersionedOperation?> GetAsync(string kind, string id, CancellationToken ct) =>
             Task.FromResult(_rows.GetValueOrDefault((kind, id)));
@@ -313,11 +321,11 @@ public sealed class PlanningReadinessTests
             var source = new CatalogSource("synthetic", "sample", "revision", Hash);
             return Task.FromResult(new CatalogSnapshot
             {
-                GenerationId = Generation,
+                GenerationId = Generation, Issues = Issues,
                 Talks = [new() { TalkId = "river", CurrentVersionId = "latest", Title = "River", Source = source }],
                 Versions = new[] { "first", "latest" }.Select(id => new CatalogTalkVersion { TalkId = "river", VersionId = id, Title = "River", Source = source }).ToArray(),
                 Deliveries = new[] { "completed", "planned" }.Select(id => new CatalogDelivery { TalkId = "river", DeliveryId = id, Status = id,
-                    EventName = "Fictional forum", Source = source }).ToArray()
+                    EventName = "Fictional forum", Source = source, City = City }).ToArray()
             });
         }
         public Task<bool> EnqueueAsync(CatalogSyncRequest request, CancellationToken ct) => throw new NotSupportedException();

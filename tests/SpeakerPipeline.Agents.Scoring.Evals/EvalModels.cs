@@ -25,6 +25,8 @@ internal sealed record GoldenCase
     public required Recommendation ExpectedRecommendation { get; init; }
     public List<Recommendation> ExpectedRecommendationAlternates { get; init; } = [];
     public string? ExpectedTalkSlug { get; init; }
+    public Lane? ExpectedLane { get; init; }
+    public string? ExpectedAudience { get; init; }
     public List<string> RationaleKeywords { get; init; } = [];
 }
 
@@ -76,6 +78,9 @@ internal sealed record EventInput
     public required EventCategory Category { get; init; }
     public required Priority Priority { get; init; }
     public List<Lane> FocusFit { get; init; } = [];
+    public OpportunityKind? Kind { get; init; }
+    public EngagementRoute? Route { get; init; }
+    public string? Audience { get; init; }
     public DateTimeOffset? EventDateStart { get; init; }
     public DateTimeOffset? CfpDeadline { get; init; }
     public string? Location { get; init; }
@@ -95,6 +100,7 @@ internal sealed record EventInput
         Category = Category,
         Priority = Priority,
         FocusFit = FocusFit,
+        Kind = Kind, Route = Route, Audience = Audience,
         EventDateStart = EventDateStart,
         CfpDeadline = CfpDeadline,
         Location = Location,

@@ -53,6 +53,7 @@ public sealed record DiscoveryCandidate
     /// <summary>Standing call identified in the public user-group directory.</summary>
     public string? GroupName { get; init; }
     public CfpRecheckTarget? Recheck { get; init; }
+    internal StandingRoute? Standing { get; init; }
 
     /// <summary>Wraps a raw page that still needs extraction.</summary>
     public static DiscoveryCandidate ForPage(SourcePage page) => new()

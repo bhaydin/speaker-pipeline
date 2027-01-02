@@ -104,6 +104,23 @@ internal sealed class HeuristicChatClient : IChatClient
             recommendation = Recommendation.Pass;
             fit = 2; effort = 5; confidence = 8;
         }
+        else if (c.Route == EngagementRoute.SponsorOnly)
+        {
+            rationale.Add("Sponsor-only access needs explicit approval.");
+            recommendation = Recommendation.Pass;
+            fit = lane.HasValue ? 7 : 4;
+            effort = 5;
+            confidence = 8;
+        }
+        else if (c.Route is EngagementRoute.StandingApplication or EngagementRoute.OrganizerInquiry && lane.HasValue)
+        {
+            rationale.Add($"Audience fit for {c.Audience} in the {lane} lane supports outreach.");
+            recommendation = Recommendation.Outreach;
+            fit = 8;
+            effort = 4;
+            confidence = 8;
+            talkSlug = LaneToTalk(lane);
+        }
         else if (noFormalCfp)
         {
             rationale.Add("No formal CFP — better treated as outreach to the organizers.");
@@ -186,6 +203,7 @@ internal sealed class HeuristicChatClient : IChatClient
             EffortScore = effort,
             ConfidenceScore = confidence,
             RecommendedTalkSlug = talkSlug,
+            SuggestedLane = lane, Audience = c.Audience,
         };
     }
 
@@ -225,6 +243,8 @@ internal sealed class HeuristicChatClient : IChatClient
         public required int EffortScore { get; init; }
         public required int ConfidenceScore { get; init; }
         public string? RecommendedTalkSlug { get; init; }
+        public Lane? SuggestedLane { get; init; }
+        public string? Audience { get; init; }
     }
 }
 
@@ -233,6 +253,8 @@ internal sealed record PromptContext
     public required string Slug { get; init; }
     public required string Name { get; init; }
     public required IReadOnlyList<Lane> FocusFit { get; init; }
+    public EngagementRoute? Route { get; init; }
+    public string? Audience { get; init; }
     public DateTimeOffset? CfpDeadline { get; init; }
     public string? Location { get; init; }
     public EventFormat? Format { get; init; }
@@ -294,6 +316,8 @@ internal static class PromptParser
             Slug = Get("Slug:") ?? string.Empty,
             Name = Get("Name:") ?? string.Empty,
             FocusFit = focusFit,
+            Route = GetEnum<EngagementRoute>("Route:"),
+            Audience = Get("Audience:"),
             CfpDeadline = GetDate("CfpDeadline:"),
             Location = Get("Location:"),
             Format = GetEnum<EventFormat>("Format:"),

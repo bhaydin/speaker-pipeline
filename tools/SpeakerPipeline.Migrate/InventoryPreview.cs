@@ -8,7 +8,8 @@ namespace SpeakerPipeline.Migrate;
 internal sealed record InventorySelection(string Row, string Action, string Reason, string? Slug = null,
     OpportunityStatus? Status = null, int? RevisitYear = null, string? NextAction = null, EventType? EventType = null, CfpEvidenceRecord? VerifiedCfp = null, string? DeclineReason = null,
     InventoryEditionDates? EditionDates = null, string? SubmissionUrl = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditionName = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditionName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InventoryClassification? Classification = null);
 internal sealed record InventorySelections(string WorkbookHash, List<InventorySelection> Decisions);
 internal sealed record InventoryReview(PlanningRow Source, string Disposition, string Reason, string[] Candidates, OpportunityRecord? Before);
 internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, InventoryPlan Plan, List<InventoryReview> Rows, string[] LiveOnly)
@@ -56,7 +57,9 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             if (choice?.EditionName is not null && (choice.Action != "new" || string.IsNullOrWhiteSpace(choice.EditionName) || !SlugSanitizer.IsValid(choice.Slug)))
                 throw new ArgumentException("An editionName requires a reviewed new decision with a nonblank title and an explicit valid slug.");
             var editionName = choice?.EditionName?.Trim() ?? row.Name;
-            var newFacts = choice?.Action == "facts" ? InventoryChange.OrganizerFactsFingerprint(choice.VerifiedCfp, choice.EditionDates, choice.SubmissionUrl) : null;
+            if (choice?.Classification is not null && choice.Action != "facts")
+                throw new ArgumentException("Use a reviewed facts decision for classification.");
+            var newFacts = choice?.Action == "facts" ? InventoryChange.OrganizerFactsFingerprint(choice.VerifiedCfp, choice.EditionDates, choice.SubmissionUrl, choice.Classification) : null;
             if (choice?.Action == "facts" && (choice.Slug is null || choice.Status is not null || choice.RevisitYear is not null || choice.NextAction is not null ||
                 choice.EventType is not null || choice.DeclineReason is not null || newFacts is null))
                 throw new ArgumentException("A facts decision names the existing edition and supplies only reviewed organizer facts.");
@@ -99,8 +102,14 @@ internal sealed record InventoryPreview(string ApiOrigin, string PlanHash, Inven
             if (choice?.Action == "facts")
             {
                 var correction = new InventoryChange(row.Reference, fingerprint, before!.Slug, before.ETag, evidence,
-                    null, null, null, null, null, null, null, null, VerifiedCfp: choice.VerifiedCfp, EditionDates: choice.EditionDates, SubmissionUrl: choice.SubmissionUrl);
-                _ = correction.Project(before);
+                    null, null, null, null, null, null, null, null, VerifiedCfp: choice.VerifiedCfp, EditionDates: choice.EditionDates,
+                    SubmissionUrl: choice.SubmissionUrl, Classification: choice.Classification);
+                var projected = correction.Project(before);
+                if (choice.Classification is not null && InventoryPlan.Hash(projected) == InventoryPlan.Hash(before))
+                {
+                    review.Add(new(row, "retained", "Reviewed facts already match.", candidates, before));
+                    continue;
+                }
                 proposals.Add(correction);
                 review.Add(new(row, "update", choice.Reason, candidates, before));
                 continue;

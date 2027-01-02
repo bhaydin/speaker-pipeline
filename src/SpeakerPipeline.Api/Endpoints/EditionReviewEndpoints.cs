@@ -21,10 +21,17 @@ internal static class EditionReviewEndpoints
                 reviewId = x.row.Document.Id, etag = x.row.Version, x.review.Url, x.review.Name, x.review.Source,
                 x.review.Start, x.review.End, x.review.Deadline, x.review.Matches, x.review.FirstSeenUtc,
                 x.review.LastSeenUtc, x.review.Seen, canCreate = x.review.Proposed is not null,
+                kind = x.review.Proposed?.Kind, route = x.review.Proposed?.Route,
+                reviewBy = x.review.Proposed?.ReviewBy, reviewCadenceDays = x.review.Proposed?.ReviewCadenceDays,
             }) });
         });
         group.MapPost("/edition-reviews/resolve", ResolveAsync);
     }
+
+    private static bool ConflictsWithStanding(EventRecord ev) =>
+        ev.EventDateStart.HasValue || ev.EventDateEnd.HasValue || ev.Route == EngagementRoute.OpenCall ||
+        ev.CfpDeadline.HasValue || ev.CfpEvidence is not null || !string.IsNullOrWhiteSpace(ev.CfpUrl) ||
+        ev.CfpStatus is not (null or CfpStatus.Unknown);
 
     private static async Task<IResult> ResolveAsync(Choice choice, HttpContext context, IOperationsRepository store,
         IPlanningLeadService leads, IOpportunityRepository board, TimeProvider clock, CancellationToken ct)
@@ -52,6 +59,9 @@ internal static class EditionReviewEndpoints
         if (choice.Action != "Dismiss")
         {
             if (review.Proposed is not { } facts) return Results.BadRequest(new { error = "No usable edition evidence. Review the URL manually." });
+            if (!facts.HasValidRoute() || facts.IsStanding && (ConflictsWithStanding(facts) ||
+                review.Start.HasValue || review.End.HasValue || review.Deadline.HasValue))
+                return Results.BadRequest(new { error = "Check the proposed engagement route, dates and CFP evidence." });
             var slug = choice.TargetSlug!;
             var selection = choice.Action == "Attach" ? new IngestSelection(slug, choice.TargetETag!) : null;
             if (review.Command is null)
@@ -74,7 +84,15 @@ internal static class EditionReviewEndpoints
                     var ev = prior?.Event ?? new EventRecord { Slug = slug, Name = review.Name, Category = EventCategory.Monitor,
                         Priority = Priority.Low, EventType = facts.EventType, EventDateStart = review.Start,
                         EventDateEnd = review.End, EventUrl = facts.EventUrl, Location = facts.Location,
-                        DiscoverySource = review.Source, DiscoveryFirstSeenUtc = review.FirstSeenUtc, DiscoveryListingUrl = review.Url };
+                        Kind = facts.Kind, Route = facts.Route,
+                        CfpUrl = facts.CfpUrl, CfpDeadline = facts.CfpDeadline, Format = facts.Format, SourceSeenOn = facts.SourceSeenOn,
+                        DiscoverySource = facts.DiscoverySource ?? review.Source, DiscoveryDirectory = facts.DiscoveryDirectory,
+                        DiscoveryFirstSeenUtc = review.FirstSeenUtc, DiscoveryListingUrl = facts.DiscoveryListingUrl ?? review.Url };
+                    if (facts.IsStanding && ConflictsWithStanding(ev) || ev.IsStanding && ConflictsWithStanding(facts))
+                        throw new OpportunityConflictException("A standing route conflicts with a dated event or CFP. Review the target.", prior);
+                    if (facts.IsStanding)
+                        ev = ev with { Kind = facts.Kind ?? ev.Kind, Route = facts.Route,
+                            ReviewBy = ev.ReviewBy ?? facts.ReviewBy, ReviewCadenceDays = facts.ReviewCadenceDays };
                     if (facts.CfpEvidence is { IsOrganizerSource: true } evidence &&
                         (ev.CfpEvidence is null || evidence.CheckedAtUtc >= ev.CfpEvidence.CheckedAtUtc))
                         ev = ev with { CfpEvidence = evidence, CfpUrl = evidence.SourceUrl, CfpStatus = evidence.Status,

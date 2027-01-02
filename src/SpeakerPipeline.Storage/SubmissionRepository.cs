@@ -44,6 +44,8 @@ internal sealed class SubmissionRepository(TableClient client, ILogger<Submissio
             throw new OpportunityConflictException("Only an owner-confirmed submission can establish lineage.");
         var protectedCopy = observed.HasValue && (!string.IsNullOrEmpty(observed.Value!.GetString(PlanningMarker)) ||
             observed.Value.GetBoolean("PlanningProtected") == true || prior?.Lineage is not null);
+        if ((protectedCopy || record.ETag is not null) && (record.ETag is null || prior?.ETag != record.ETag))
+            throw new OpportunityConflictException("Refresh the submission before saving a reminder or outcome.");
         if (protectedCopy && prior is not null)
         {
             if (prior.TalkSlug != record.TalkSlug || prior.TalkTitleUsed != record.TalkTitleUsed ||

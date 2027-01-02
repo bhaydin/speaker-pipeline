@@ -92,3 +92,9 @@ summary:focus-visible { outline: 3px solid #a67930; outline-offset: 2px; }
     .mobile-columns select { min-height: 44px; }
     .deadline-shortcut { font-size: .75rem; padding-inline: 8px; }
 }
+
+.cadence-panel { margin-bottom: 1rem; }
+.cadence-panel > summary { cursor: pointer; font-weight: 600; padding: .5rem 0; }
+.cadence-months { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .8rem; margin: 1rem 0; }
+.cadence-month { display: flex; flex-direction: column; gap: .25rem; padding: .7rem; border: 1px solid #8896a755; border-radius: .6rem; }
+.cadence-month span, .cadence-panel p { font-size: .85rem; }

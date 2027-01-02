@@ -36,7 +36,7 @@ internal sealed class DiscoverySourceMetrics
     {
         // Keep arbitrary imported labels, including private URLs, out of run metric keys.
         var source = row.DiscoverySource ?? row.DiscoveryDirectory ?? row.SourceSeenOn?.ToString();
-        return source == "Search" || source is not null && Enum.IsDefined(typeof(SourceSeenOn), source) ? source! : "unknown";
+        return source is "Search" or "Standing" || source is not null && Enum.IsDefined(typeof(SourceSeenOn), source) ? source! : "unknown";
     }
 
     private void Increment(string key) => _metrics[key] = _metrics.GetValueOrDefault(key) + 1;

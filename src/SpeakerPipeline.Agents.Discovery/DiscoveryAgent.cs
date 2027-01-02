@@ -46,6 +46,7 @@ public sealed partial class DiscoveryAgent
     private readonly TrackedCfpRechecks? _rechecks;
     private readonly TimeProvider _timeProvider;
     private readonly IOperationsApiClient? _reviews;
+    private readonly StandingOpportunitySource? _standing;
 
     public DiscoveryAgent(
         IChatClient chat,
@@ -54,7 +55,7 @@ public sealed partial class DiscoveryAgent
         IOptions<DiscoveryOptions> options,
         IOptions<SearchOptions> searchOptions,
         ILogger<DiscoveryAgent> logger, DiscoveryDiagnostics? diagnostics = null, TrackedCfpRechecks? rechecks = null,
-        TimeProvider? timeProvider = null, IOperationsApiClient? reviews = null)
+        TimeProvider? timeProvider = null, IOperationsApiClient? reviews = null, StandingOpportunitySource? standing = null)
     {
         _chat = chat;
         _api = api;
@@ -66,6 +67,7 @@ public sealed partial class DiscoveryAgent
         _rechecks = rechecks;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _reviews = reviews;
+        _standing = standing;
     }
 
     public async Task<DiscoveryRunReport> RunAsync(CancellationToken ct = default)
@@ -89,16 +91,20 @@ public sealed partial class DiscoveryAgent
         var reviews = _reviews is null ? null : new EditionReviewQueue(_reviews, now);
         if (reviews is not null) await reviews.LoadAsync(ct);
         IReadOnlyList<EventRecord>? inventory = null;
-        if (_rechecks is not null && _options.MaxCfpRechecksPerRun > 0 && _options.MaxTargetsPerRun > 0)
+        var paused = new HashSet<string>(StringComparer.Ordinal);
+        var checkStanding = _standing is not null && _options.StandingOpportunities.Count > 0 && _options.MaxStandingChecksPerRun > 0;
+        if (_rechecks is not null && (_options.MaxCfpRechecksPerRun > 0 || checkStanding) && _options.MaxTargetsPerRun > 0)
         {
             try
             {
                 var board = await _rechecks.ReadAsync(ct);
                 sourceMetrics.ObserveBoard(board, now);
                 inventory = board.Select(OpportunityMapping.Project).ToArray();
+                foreach (var item in board.Where(o => o.IsSnoozed(now))) paused.Add(item.Slug);
                 // A search lead cannot stand in for an edition-bound recheck or take its extraction slot.
                 var baselinePages = candidates.Where(c => c.Page is not null && c.DiscoveredVia is null).Select(c => c.Url);
-                forecasts = await _rechecks.ForecastAsync(board, _options, now, _diagnostics, ct);
+                if (_options.MaxCfpRechecksPerRun > 0)
+                    forecasts = await _rechecks.ForecastAsync(board, _options, now, _diagnostics, ct);
                 var targets = await _rechecks.FetchAsync(board, baselinePages, now,
                     Math.Min(_options.MaxCfpRechecksPerRun, _options.MaxTargetsPerRun), _diagnostics, ct, forecasts);
                 coverage[nameof(TrackedCfpRechecks)] = targets.Count;
@@ -111,6 +117,16 @@ public sealed partial class DiscoveryAgent
             }
         }
         var existing = (inventory ?? await _api.GetEventsAsync(ct: ct)).ToDictionary(e => e.Slug, StringComparer.OrdinalIgnoreCase);
+        int pageCalls = 0;
+        if (checkStanding)
+        {
+            var reserved = candidates.Count(c => c.Recheck is not null);
+            var standing = await _standing!.FetchAsync(_options, existing.Values, paused, now,
+                _options.MaxTargetsPerRun - reserved, _diagnostics, ct);
+            pageCalls = standing.Attempts;
+            coverage[nameof(StandingOpportunitySource)] = standing.Candidates.Count;
+            candidates.InsertRange(reserved, standing.Candidates);
+        }
         var groupNames = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in existing.Values)
             if (row.CfpEvidence is { IsOrganizerSource: true, SeriesSchedule: not null } series)
@@ -127,7 +143,6 @@ public sealed partial class DiscoveryAgent
         long inputTokens = 0, outputTokens = 0;
         var usageComplete = true;
         int extractedCount = 0, passedFloor = 0;
-        int pageCalls = 0;
         var processedPages = new HashSet<string>(StringComparer.Ordinal);
 
         void Drop(string reason) => dropped[reason] = dropped.GetValueOrDefault(reason) + 1;
@@ -136,7 +151,7 @@ public sealed partial class DiscoveryAgent
         // Broad-search pages can use the remaining extraction slots.
         foreach (var candidate in candidates.OrderBy(c => c.DiscoveredVia is not null))
         {
-            var sourceName = candidate.Source.ToString();
+            var sourceName = candidate.Standing is null ? candidate.Source.ToString() : "Standing";
             bySource[sourceName] = bySource.GetValueOrDefault(sourceName) + 1;
             if (reviews is not null && await reviews.AlreadyReviewedAsync(candidate, ct))
             {
@@ -223,8 +238,21 @@ public sealed partial class DiscoveryAgent
                 }
                 extracted = verified;
             }
+            if (reviews?.IsSuppressed(candidate, extracted) == true)
+            {
+                Drop("edition_review_suppressed");
+                continue;
+            }
             var edition = schedule is null ? EditionResolver.Resolve(extracted.Edition(candidate.Url), existing.Values)
                 : ResolveGroupCall(extracted, candidate.Url, existing.Values);
+            // A prior owner decision still governs changed terms even if only one match remains.
+            if (reviews?.RequiresStandingReview(candidate) == true)
+                edition = new(EditionMatchKind.NeedsReview, null, edition.Candidates);
+            // Undated programs use their curated organizer URL and name. Never merge a dated CFP by URL alone.
+            else if (candidate.Standing is not null && edition.Candidates is [var program] && program.IsStanding &&
+                EditionResolver.PageKey(program.EventUrl) == candidate.Url &&
+                string.Equals(program.Name, extracted.EventName, StringComparison.OrdinalIgnoreCase))
+                edition = new(EditionMatchKind.Matched, program.Slug, [program]);
             if (reviews is not null && edition.Kind == EditionMatchKind.New
                 && EditionReviewQueue.Overlaps(extracted, existing.Values) is { Length: > 0 } overlaps)
                 edition = new(EditionMatchKind.NeedsReview, null, overlaps);
@@ -234,7 +262,8 @@ public sealed partial class DiscoveryAgent
                 if (reviews is null) _diagnostics.Add("discovery", "edition_needs_review");
                 else
                 {
-                    var proposal = Reconcile(null, extracted, "review", candidate.Source, now, decidedBy,
+                    var proposal = candidate.Standing is { } offered ? offered.Reconcile(null, extracted, "review", now, decidedBy).Upsert
+                        : Reconcile(null, extracted, "review", candidate.Source, now, decidedBy,
                         candidate.DiscoveredVia, page: candidate.Page, sourceUrl: candidate.Url, listingUrl: candidate.ListingUrl,
                         seriesSchedule: schedule).Upsert;
                     await reviews.ObserveAsync(candidate, extracted, edition.Candidates, proposal, ct);
@@ -293,7 +322,14 @@ public sealed partial class DiscoveryAgent
             }
             passedFloor++;
 
-            var (upsert, summary, isNew) = Reconcile(current, extracted, slug, candidate.Source, now, decidedBy,
+            if (current?.IsStanding == true && candidate.Standing is null)
+            {
+                Drop("standing_route_protected");
+                continue;
+            }
+            var (upsert, summary, isNew) = candidate.Standing is { } route
+                ? route.Reconcile(current, extracted, slug, now, decidedBy)
+                : Reconcile(current, extracted, slug, candidate.Source, now, decidedBy,
                 candidate.DiscoveredVia, page: candidate.Page, sourceUrl: candidate.Url, listingUrl: candidate.ListingUrl,
                 seriesSchedule: schedule);
             if (upsert is not null && current is not null && candidate.Recheck is not null)
@@ -378,6 +414,7 @@ public sealed partial class DiscoveryAgent
         // A predicted URL is not evidence. The fetched page must identify the actual edition.
         if (!forecast.IdentifiedOnPage(extracted, page.Content)) return null;
         var supported = SearchDeadlineEvidence.SupportedCutoff(evidence);
+        if (!forecast.HasUnambiguousCall(page.Content, supported)) return null;
         return extracted with { CfpDeadline = supported.Deadline, DeadlinePrecision = supported.DeadlinePrecision };
     }
 

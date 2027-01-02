@@ -10,6 +10,7 @@ public sealed class EventUpsertValidator : AbstractValidator<EventRecord>
         RuleFor(e => e.Slug).NotEmpty().Must(SlugSanitizer.IsValid)
             .WithMessage("Slug must not contain '/', '\\', '#', '?', or control characters.");
         RuleFor(e => e.Name).NotEmpty();
+        RuleFor(e => e).Must(e => e.HasValidRoute()).WithMessage("A standing route requires a review date and cadence instead of a CFP deadline.");
         RuleFor(e => e.SchemaVersion).GreaterThan(0);
     }
 }

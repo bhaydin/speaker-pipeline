@@ -67,6 +67,10 @@ Links to related ADRs, docs, issues, or external material.
 
 ## Index
 
+- [0004. Version proposals](0004-version-proposals.md) — Proposed, 2026-12-31.
+
+- [0003. Separate opportunity kind and engagement route](0003-separate-kind-and-engagement-route.md) — Proposed, 2026-12-31.
+
 - [0002. Preserve planning identities and owner evidence](0002-preserve-planning-identities.md) — Proposed, 2026-12-31.
 
 - [0001. Consumers reach data through the API, not the Storage account](0001-consumers-reach-data-through-the-api.md) — Accepted, 2026-07-03.
