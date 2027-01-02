@@ -47,6 +47,7 @@ internal static class PlanningEndpoints
             (await talks.GetAllAsync(ct)).Select(t => new { t.Slug, t.CanonicalTitle, t.CatalogTalkId, t.Retired }));
         group.MapGet("/talks/evidence", PlanningCatalogQuery.ReadAsync);
         group.MapPlanningReadiness();
+        group.MapPlanningProposals();
         group.MapPost("/talks/register", async (PlanningTalkRequest request, HttpContext context, IPlanningTalkService service, CancellationToken ct) =>
         {
             var headers = context.Request.Headers;

@@ -1,8 +1,18 @@
+using System.Text.Json.Serialization;
+
 namespace SpeakerPipeline.Core;
 
 public sealed record SubmissionLineage(string? CatalogTalkId = null, string? CatalogVersionId = null,
     string? CatalogGenerationId = null, string? ProposalRevision = null, string? FormSelections = null,
-    string? SubmittedPrecision = null, string? ConfirmationSource = null);
+    string? SubmittedPrecision = null, string? ConfirmationSource = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PrivateFormSelections = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ProvisionalCandidate = null);
+
+public interface IPlanningProposalValidator
+{
+    Task ValidateAsync(string eventSlug, PlanningSubmissionRequest request, string resolvedSlug,
+        string? mappedCatalogId, CancellationToken ct);
+}
 
 public sealed record PlanningSubmissionRequest
 {
@@ -16,7 +26,7 @@ public sealed record PlanningSubmissionRequest
     public DateTimeOffset? SubmittedOnUtc { get; init; }
     public DateTimeOffset? DecisionReceivedUtc { get; init; }
     // Absent fields must not change the fingerprint for receipts from older clients.
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SubmissionLineage? Lineage { get; init; }
 }
 

@@ -38,10 +38,13 @@ Supply the exact title, abstract and submission date. A confirmation timestamp
 is a source of evidence and does not establish the original submit time.
 
 The optional `SubmissionLineage` JSON column stores the submitted
-`formSelections`, `submittedPrecision` (Date or Instant), `confirmationSource`,
-`proposalRevision` and the verified catalog triple `catalogTalkId`,
+`formSelections`, `privateFormSelections`, `submittedPrecision` (Date or Instant),
+`confirmationSource`, `proposalRevision`, `provisionalCandidate` and the
+verified catalog triple `catalogTalkId`,
 `catalogVersionId`, `catalogGenerationId`. Omit unknown information. The
 catalog triple is validated against a published generation before first save.
+See [proposal revisions](planning-proposals.md) for exact form comparisons
+and how to select a provisional candidate after registering the talk.
 Outcome edits keep the original copy and lineage. Earlier rows require no migration.
 
 To reconcile several sessions, call

@@ -6,7 +6,8 @@ using SpeakerPipeline.Core;
 namespace SpeakerPipeline.Storage;
 
 internal sealed class PlanningSubmissionService(TableClient opportunities, TableClient submissions, IOpportunityRepository board,
-    ISubmissionRepository records, ITalkRepository talks, ICatalogRepository? catalog, TimeProvider clock) : IPlanningSubmissionService
+    ISubmissionRepository records, ITalkRepository talks, ICatalogRepository? catalog, TimeProvider clock,
+    IPlanningProposalValidator? proposals = null) : IPlanningSubmissionService
 {
     private const string Pending = "PendingPlanningSubmission";
     private static readonly JsonSerializerOptions Json = OpportunityRepository.Json;
@@ -79,11 +80,12 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
         throw new InvalidOperationException("The edition changed repeatedly. Retry the same submission command.");
     }
 
-    private async Task<SubmissionRecord> PrepareAsync(OpportunityRecord opportunity, PlanningSubmissionRequest request, CancellationToken ct)
+    internal async Task<SubmissionRecord> PrepareAsync(OpportunityRecord opportunity, PlanningSubmissionRequest request, CancellationToken ct)
     {
         var talkSlug = request.TalkSlug;
+        string? mappedCatalogId = null;
         if (request.ExpectedSubmissionETag is null)
-            talkSlug = await ResolveTalkSlugAsync(talkSlug, ct);
+            (talkSlug, mappedCatalogId) = await ResolveTalkAsync(talkSlug, request.Lineage, ct);
         var id = request.SubmissionId;
         if (id is null && request.ExpectedSubmissionETag is null && request.SubmittedOnUtc is { } submitted)
             id = FormattableString.Invariant($"{talkSlug}-{submitted.UtcDateTime:yyyy-MM-dd}");
@@ -94,9 +96,11 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
             throw new OpportunityConflictException("The submission exists at a different version or no longer exists.", opportunity);
         if (existing is not null)
         {
-            if (existing.TalkSlug != talkSlug)
-                talkSlug = await ResolveTalkSlugAsync(talkSlug, ct);
-            if (existing.TalkSlug != talkSlug || (request.TalkTitleUsed is { } title && title != existing.TalkTitleUsed) ||
+            // Later catalog remaps cannot change which talk a recorded outcome belongs to.
+            var sameTalk = existing.TalkSlug == talkSlug || (existing.Lineage?.CatalogTalkId is { } storedId
+                ? storedId == talkSlug
+                : existing.TalkSlug == (await ResolveTalkAsync(talkSlug, null, ct)).Slug);
+            if (!sameTalk || (request.TalkTitleUsed is { } title && title != existing.TalkTitleUsed) ||
                 (request.AbstractUsed is { } text && text != existing.AbstractUsed) ||
                 (request.SubmittedOnUtc is { } date && date != existing.SubmittedOnUtc) ||
                 (request.Lineage is not null && request.Lineage != existing.Lineage))
@@ -111,11 +115,16 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
         if (request.TalkTitleUsed.Length > 32000 || request.AbstractUsed.Length > 32000)
             throw new ArgumentException("The title and abstract must each fit in a submission text field (32000 characters).");
         ValidateDates(actualDate, request.DecisionReceivedUtc);
-        if (request.Lineage is { } lineage) await ValidateLineageAsync(talkSlug, lineage, ct);
+        if (request.Lineage is { } lineage && (lineage.ProposalRevision is not null || lineage.ProvisionalCandidate.HasValue))
+        {
+            if (proposals is null) throw new InvalidOperationException("Proposal validation is unavailable.");
+            await proposals.ValidateAsync(opportunity.Slug, request, talkSlug, mappedCatalogId, ct);
+        }
         var recorded = await records.GetForEventAsync(opportunity.Slug, ct);
         if (recorded.Any(s => s.TalkSlug == talkSlug && s.SubmittedOnUtc.UtcDateTime.Date == actualDate.UtcDateTime.Date &&
             s.TalkTitleUsed == request.TalkTitleUsed && s.AbstractUsed == request.AbstractUsed &&
             s.Lineage?.FormSelections == request.Lineage?.FormSelections &&
+            s.Lineage?.PrivateFormSelections == request.Lineage?.PrivateFormSelections &&
             s.Lineage?.CatalogTalkId == request.Lineage?.CatalogTalkId &&
             s.Lineage?.CatalogVersionId == request.Lineage?.CatalogVersionId &&
             s.Lineage?.ProposalRevision == request.Lineage?.ProposalRevision))
@@ -128,22 +137,20 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
         };
     }
 
-    private async Task ValidateLineageAsync(string slug, SubmissionLineage lineage, CancellationToken ct)
+    private async Task<CatalogSnapshot?> ValidateLineageAsync(SubmissionLineage lineage, CancellationToken ct)
     {
         if (lineage.SubmittedPrecision is not (null or "Date" or "Instant") ||
             lineage.ConfirmationSource?.Length > 1000 || lineage.ProposalRevision?.Length > 256 ||
             JsonSerializer.Serialize(lineage).Length > 32000)
             throw new ArgumentException("Invalid precision or oversized submission evidence.");
-        if (lineage.CatalogTalkId is null && lineage.CatalogVersionId is null && lineage.CatalogGenerationId is null) return;
+        if (lineage.CatalogTalkId is null && lineage.CatalogVersionId is null && lineage.CatalogGenerationId is null) return null;
         if (catalog is null || string.IsNullOrWhiteSpace(lineage.CatalogTalkId) || string.IsNullOrWhiteSpace(lineage.CatalogVersionId) ||
             string.IsNullOrWhiteSpace(lineage.CatalogGenerationId))
             throw new ArgumentException("Catalog lineage requires an exact talk, version and observed generation.");
         var snapshot = await catalog.GetGenerationAsync(lineage.CatalogGenerationId, ct);
-        var talk = await talks.GetAsync(slug, ct);
-        if (snapshot is null || talk is null ||
-            (snapshot.LegacyTalkAliases.GetValueOrDefault(slug) ?? talk.CatalogTalkId) != lineage.CatalogTalkId ||
-            !snapshot.Versions.Any(v => v.TalkId == lineage.CatalogTalkId && v.VersionId == lineage.CatalogVersionId))
+        if (snapshot is null || !snapshot.Versions.Any(v => v.TalkId == lineage.CatalogTalkId && v.VersionId == lineage.CatalogVersionId))
             throw new ArgumentException("The talk and version do not match that catalog generation.");
+        return snapshot;
     }
 
     private void ValidateDates(DateTimeOffset submission, DateTimeOffset? decision)
@@ -155,15 +162,31 @@ internal sealed class PlanningSubmissionService(TableClient opportunities, Table
             throw new ArgumentException("Decision date precedes the submission.");
     }
 
-    private async Task<string> ResolveTalkSlugAsync(string talkId, CancellationToken ct)
+    private async Task<(string Slug, string? CatalogTalkId)> ResolveTalkAsync(string talkId, SubmissionLineage? lineage, CancellationToken ct)
     {
-        if (await talks.GetAsync(talkId, ct) is not null) return talkId;
-        var snapshot = catalog is null ? null : await catalog.GetAsync(ct);
-        var legacy = await talks.GetAllAsync(ct);
-        var matches = legacy.Where(t => (snapshot?.LegacyTalkAliases.GetValueOrDefault(t.Slug) ?? t.CatalogTalkId) == talkId).ToArray();
-        if (matches.Length == 1) return matches[0].Slug;
-        throw new ArgumentException(matches.Length > 1 ? "Several talk records map to this catalog ID. Choose the actual talk slug."
-            : "Choose an existing talk slug or map the catalog talk to its submission record.");
+        // Resolve both the submission and its approved candidate against the same published generation.
+        var generation = lineage is null ? null : await ValidateLineageAsync(lineage, ct);
+        var forApproval = lineage?.ProposalRevision?.StartsWith("approved:", StringComparison.Ordinal) == true;
+        var direct = await talks.GetAsync(talkId, ct);
+        if (direct is not null && generation is null && !forApproval) return (direct.Slug, direct.CatalogTalkId);
+        var snapshot = generation ?? (catalog is null ? null : await catalog.GetAsync(ct));
+        if (direct is null)
+        {
+            if (generation is not null && talkId != lineage?.CatalogTalkId)
+                throw new ArgumentException("The submitted catalog ID conflicts with the supplied lineage.");
+            var legacy = await talks.GetAllAsync(ct);
+            var matches = legacy.Where(t => (snapshot?.LegacyTalkAliases.GetValueOrDefault(t.Slug) ?? t.CatalogTalkId) == talkId).ToArray();
+            if (matches.Length != 1)
+                throw new ArgumentException(matches.Length > 1 ? "Several talk records map to this catalog ID. Choose the actual talk slug."
+                    : "Choose an existing talk slug or map the catalog talk to its submission record.");
+            direct = matches[0];
+        }
+        var alias = snapshot?.LegacyTalkAliases.GetValueOrDefault(direct.Slug);
+        if (generation is not null && (alias ?? direct.CatalogTalkId) != lineage?.CatalogTalkId)
+            throw new ArgumentException("The talk does not match that catalog generation.");
+        if (generation is null && forApproval && alias is not null && direct.CatalogTalkId is not null && alias != direct.CatalogTalkId)
+            throw new ArgumentException("Resolve the conflicting talk mappings before referencing this approval.");
+        return (direct.Slug, alias ?? direct.CatalogTalkId);
     }
 
     // Reserve against the same physical ETag as a board action. Generic board/facts updates preserve the pending marker.

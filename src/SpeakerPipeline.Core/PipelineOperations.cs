@@ -13,6 +13,17 @@ public interface IOperationsApiClient
 
 public interface IOperationsRepository : IOperationsApiClient;
 
+// Only the owner planning API can access these summaries. Older heads lack both projected fields.
+public sealed record ProposalSummary(string PackageId, int? CurrentRevision, bool? Approved, DateTimeOffset UpdatedUtc, string ETag);
+public sealed record ProposalSummaryPage(IReadOnlyList<ProposalSummary> Items, string? NextAfterPackageId);
+
+public interface IProposalRepository : IOperationsRepository
+{
+    Task<VersionedOperation?> SaveProposalAsync(OperationDocument document, int revision, bool approved,
+        string? expectedVersion, CancellationToken ct);
+    Task<ProposalSummaryPage> ListProposalSummariesAsync(string kind, string? afterPackageId, int limit, CancellationToken ct);
+}
+
 public sealed record RunIssue(string Code, string Source, int Count = 1);
 public sealed record AgentRunRecord
 {

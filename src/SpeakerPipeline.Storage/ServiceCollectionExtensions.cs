@@ -72,7 +72,8 @@ public static class ServiceCollectionExtensions
             var tables = sp.GetRequiredService<TableServiceClient>();
             return new PlanningSubmissionService(tables.GetTableClient(opts.OpportunitiesTableName), tables.GetTableClient(opts.SubmissionsTableName),
                 sp.GetRequiredService<IOpportunityRepository>(), sp.GetRequiredService<ISubmissionRepository>(), sp.GetRequiredService<ITalkRepository>(),
-                configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null, sp.GetRequiredService<TimeProvider>());
+                configuration.GetValue<bool>("Catalog:Enabled") ? sp.GetRequiredService<ICatalogRepository>() : null, sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IPlanningProposalValidator>());
         });
 
         services.AddSingleton<ISubmissionRepository>(sp =>

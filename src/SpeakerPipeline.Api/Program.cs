@@ -34,6 +34,7 @@ if (builder.Configuration.GetValue<bool>("Planning:Enabled"))
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 }
 builder.Services.AddPipelineOperations(builder.Configuration);
+builder.Services.AddSingleton<IPlanningProposalValidator, PlanningProposals.SubmissionValidator>();
 builder.Services.AddCatalogStorage(builder.Configuration);
 builder.Services.AddSpeakerPipelineObservability(builder.Configuration, builder.Environment);
 
